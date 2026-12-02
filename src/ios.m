@@ -1152,6 +1152,36 @@ puglGetAncestorCenter(const PuglView* const view)
   return center;
 }
 
+// Return the scene a new top-level window should join.  Since iOS 13, a
+// UIWindow created without a scene is never displayed in a scene-based
+// application, and iOS 26 makes every application scene-based.
+// UIApplication.sharedApplication is unavailable to app extensions, which
+// share this file but never create top-level windows, so it is looked up
+// dynamically.
+static UIWindowScene*
+puglIosApplicationWindowScene(void)
+{
+  if (![UIApplication respondsToSelector:@selector(sharedApplication)]) {
+    return nil;
+  }
+
+  UIApplication* const app =
+    [UIApplication performSelector:@selector(sharedApplication)];
+  UIWindowScene* fallback = nil;
+  for (UIScene* scene in app.connectedScenes) {
+    if (![scene isKindOfClass:[UIWindowScene class]]) {
+      continue;
+    }
+    if (scene.activationState == UISceneActivationStateForegroundActive) {
+      return (UIWindowScene*)scene;
+    }
+    if (!fallback) {
+      fallback = (UIWindowScene*)scene;
+    }
+  }
+  return fallback;
+}
+
 PuglStatus
 puglRealize(PuglView* view)
 {
@@ -1257,7 +1287,10 @@ puglRealize(PuglView* view)
     UIView* const parent = (UIView*)view->parent;
     [parent addSubview:wrapper];
   } else {
-    UIWindow* const window = [[UIWindow alloc] initWithFrame:frame];
+    UIWindowScene* const scene = puglIosApplicationWindowScene();
+    UIWindow* const window = scene
+                               ? [[UIWindow alloc] initWithWindowScene:scene]
+                               : [[UIWindow alloc] initWithFrame:frame];
     UIViewController* const controller = [[UIViewController alloc] init];
     if (!window || !controller) {
       [controller release];
@@ -1411,8 +1444,6 @@ puglReconfigure(PuglView* const view)
 PuglStatus
 puglShow(PuglView* view, const PuglShowCommand command)
 {
-  (void)command;
-
   PuglStatus status =
     (view && view->impl && view->impl->wrapperView) ? PUGL_SUCCESS
                                                     : puglRealize(view);
@@ -1424,6 +1455,12 @@ puglShow(PuglView* view, const PuglShowCommand command)
   if (view->impl->window) {
     view->impl->window.hidden = NO;
     [view->impl->window makeKeyWindow];
+
+    // Like a key NSWindow on macOS, a raised top-level view receives keyboard
+    // focus and PUGL_FOCUS_IN.  Embedded views keep focus host-controlled.
+    if (command != PUGL_SHOW_PASSIVE && !puglHasFocus(view)) {
+      (void)[view->impl->wrapperView becomeFirstResponder];
+    }
   }
 
   status = [view->impl->wrapperView dispatchCurrentConfiguration];

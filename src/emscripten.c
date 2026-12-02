@@ -175,8 +175,9 @@ EM_JS(int,
 
   const position = (event) => {
     const rect = element.getBoundingClientRect();
-    return [Math.round(event.clientX - rect.left),
-            Math.round(event.clientY - rect.top)];
+    const ratio = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    return [Math.round((event.clientX - rect.left) * ratio),
+            Math.round((event.clientY - rect.top) * ratio)];
   };
 
   const handlers = {};
@@ -747,13 +748,15 @@ puglCreateDomView(const PuglView* const view,
            "const e=document.createElement('canvas');"
            "e.id=id;e.dataset.puglView='%" PRIuPTR "';e.tabIndex=0;"
            "e.style.boxSizing='border-box';e.style.display='none';"
-           "e.style.position='absolute';e.style.left='%dpx';e.style.top='%dpx';"
-           "e.style.width='%upx';e.style.height='%upx';e.style.outline='none';"
-           "if(%d){e.style.resize='both';e.style.overflow='hidden';}"
            "const r=(typeof window!=='undefined'&&window.devicePixelRatio>0)"
            "?window.devicePixelRatio:1;"
-           "e.width=Math.max(1,Math.round(%u*r));"
-           "e.height=Math.max(1,Math.round(%u*r));"
+           "e.style.position='absolute';e.style.left=(%d/r)+'px';"
+           "e.style.top=(%d/r)+'px';"
+           "e.style.width=(%u/r)+'px';e.style.height=(%u/r)+'px';"
+           "e.style.outline='none';"
+           "if(%d){e.style.resize='both';e.style.overflow='hidden';}"
+           "e.width=Math.max(1,%u);"
+           "e.height=Math.max(1,%u);"
            "host.appendChild(e);return 1;})()",
            view->impl->id,
            (uintptr_t)view->parent,
@@ -804,12 +807,12 @@ puglSetDomGeometry(const PuglView* const view,
            sizeof(script),
            "(()=>{const e=document.getElementById('pugl-view-%" PRIuPTR
            "');if(!e)return;"
-           "e.style.left='%dpx';e.style.top='%dpx';"
-           "e.style.width='%upx';e.style.height='%upx';"
            "const r=(typeof window!=='undefined'&&window.devicePixelRatio>0)"
            "?window.devicePixelRatio:1;"
-           "e.width=Math.max(1,Math.round(%u*r));"
-           "e.height=Math.max(1,Math.round(%u*r));})()",
+           "e.style.left=(%d/r)+'px';e.style.top=(%d/r)+'px';"
+           "e.style.width=(%u/r)+'px';e.style.height=(%u/r)+'px';"
+           "e.width=Math.max(1,%u);"
+           "e.height=Math.max(1,%u);})()",
            view->impl->id,
            position.x,
            position.y,
@@ -832,8 +835,11 @@ puglSetDomSizeConstraint(const PuglView* const view,
     snprintf(script,
              sizeof(script),
              "(()=>{const e=document.getElementById('pugl-view-%" PRIuPTR
-             "');if(!e)return 0;e.style.%sWidth='%upx';"
-             "e.style.%sHeight='%upx';return 1;})()",
+             "');if(!e)return 0;"
+             "const r=(typeof window!=='undefined'&&window.devicePixelRatio>0)"
+             "?window.devicePixelRatio:1;"
+             "e.style.%sWidth=(%u/r)+'px';"
+             "e.style.%sHeight=(%u/r)+'px';return 1;})()",
              view->impl->id,
              prefix,
              area.width,
@@ -883,7 +889,9 @@ puglGetBrowserDimension(const char* const name)
   char script[128] = {0};
   snprintf(script,
            sizeof(script),
-           "typeof window==='undefined'?0:Math.round(window.%s/2)",
+           "typeof window==='undefined'?0:"
+           "Math.round(window.%s*(window.devicePixelRatio>0?"
+           "window.devicePixelRatio:1)/2)",
            name);
   return emscripten_run_script_int(script);
 }
