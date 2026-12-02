@@ -886,21 +886,19 @@ puglEmscriptenResizeEvent(const uintptr_t token,
     return;
   }
 
-  view->world->impl->scaleFactor = scaleFactor > 0.0 ? scaleFactor : 1.0;
+  const double scale = scaleFactor > 0.0 ? scaleFactor : 1.0;
+
+  view->world->impl->scaleFactor = scale;
   if (!view->impl->mapped || view->lastConfigure.type != PUGL_CONFIGURE) {
     return;
   }
 
-  if (view->lastConfigure.width == width &&
-      view->lastConfigure.height == height) {
-    (void)puglObscureView(view);
-    return;
-  }
-
+  // Dispatching an unchanged configuration is a no-op, but still redraw
   PuglEvent event         = {0};
   event.configure         = view->lastConfigure;
   event.configure.width   = (PuglSpan)width;
   event.configure.height  = (PuglSpan)height;
+  event.configure.scale   = scale;
   const PuglStatus status = puglDispatchEvent(view, &event);
 
   PuglView* const liveView = puglTokenView(token);

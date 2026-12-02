@@ -11,10 +11,12 @@ const PuglBackend*
 puglStubBackend(void)
 {
   static const PuglBackend backend = {
-    puglStubConfigure,
+    puglStubAttach,
+    puglStubDetach,
     puglStubCreate,
     puglStubDestroy,
     puglStubEnter,
+    puglStubDamage,
     puglStubLeave,
     puglStubGetContext,
   };
