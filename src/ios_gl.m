@@ -14,6 +14,7 @@
 
 #include <dlfcn.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 static void
@@ -266,7 +267,7 @@ puglIosGlEnsureHint(PuglView* const view,
 @end
 
 static PuglStatus
-puglIosGlConfigure(PuglView* view)
+puglIosGlAttach(PuglView* view)
 {
   if (view->hints[PUGL_CONTEXT_API] == PUGL_OPENGL_API) {
     view->hints[PUGL_CONTEXT_API] = PUGL_OPENGL_ES_API;
@@ -359,7 +360,7 @@ puglIosGlDestroy(PuglView* view)
 }
 
 static PuglStatus
-puglIosGlEnter(PuglView* view, const PuglExposeEvent* expose)
+puglIosGlEnter(PuglView* view, const bool expose)
 {
   PuglOpenGLView* const drawView = (PuglOpenGLView*)view->impl->drawView;
   if (!drawView || ![drawView pushContext]) {
@@ -387,7 +388,7 @@ puglIosGlEnter(PuglView* view, const PuglExposeEvent* expose)
 }
 
 static PuglStatus
-puglIosGlLeave(PuglView* view, const PuglExposeEvent* expose)
+puglIosGlLeave(PuglView* view, const bool expose)
 {
   PuglOpenGLView* const drawView = (PuglOpenGLView*)view->impl->drawView;
   if (!drawView) {
@@ -424,14 +425,14 @@ puglGetProcAddress(const char* name)
 PuglStatus
 puglEnterContext(PuglView* view)
 {
-  return view && view->backend ? view->backend->enter(view, NULL)
+  return view && view->backend ? view->backend->enter(view, false)
                                : PUGL_BAD_BACKEND;
 }
 
 PuglStatus
 puglLeaveContext(PuglView* view)
 {
-  return view && view->backend ? view->backend->leave(view, NULL)
+  return view && view->backend ? view->backend->leave(view, false)
                                : PUGL_BAD_BACKEND;
 }
 
@@ -439,10 +440,12 @@ const PuglBackend*
 puglGlBackend(void)
 {
   static const PuglBackend backend = {
-    puglIosGlConfigure,
+    puglIosGlAttach,
+    puglStubDetach,
     puglIosGlCreate,
     puglIosGlDestroy,
     puglIosGlEnter,
+    puglStubDamage,
     puglIosGlLeave,
     puglIosGlGetContext,
   };
