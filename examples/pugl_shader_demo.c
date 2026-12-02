@@ -1,8 +1,8 @@
-// Copyright 2012-2025 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 /*
-  An example of drawing with OpenGL 3/4.
+  An example of drawing with OpenGL 3.2, 4.2, and ES 3.0.
 
   This is an example of using OpenGL for pixel-perfect 2D drawing.  It uses
   pixel coordinates for positions and sizes so that things work roughly like a
@@ -23,14 +23,21 @@
 
 #define PUGL_NO_INCLUDE_GL_H
 
+// Include shader string headers generated from the source files
+#include "shaders_rect_frag.h"
+#include "shaders_rect_vert.h"
+
+#include "shader_program.h"
 #include "shader_utils.h"
 
 #include "glad/glad.h"
 
 #include <puglutil/demo_utils.h>
-#include <puglutil/file_utils.h>
-#include <puglutil/rects.h>
+#include <puglutil/mat.h>
+#include <puglutil/rect.h>
+#include <puglutil/strings.h>
 #include <puglutil/test_utils.h>
+#include <traje/traje.h>
 
 #include <pugl/gl.h>
 #include <pugl/pugl.h>
@@ -38,33 +45,30 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __APPLE__
-#  define SHADER_DIR "../"
-#else
-#  define SHADER_DIR "shaders/"
-#endif
-
 static const PuglSpan  defaultSpan   = 512;
 static const uintptr_t resizeTimerId = 1U;
+
+static const unsigned rectIndices[4] = {0, 1, 2, 3};
 
 typedef struct {
   const char*     programPath;
   PuglWorld*      world;
   PuglView*       view;
   PuglTestOptions opts;
+  TrajeTracer*    tracer;
   size_t          numRects;
   Rect*           rects;
-  Program         drawRect;
+  ShaderProgram   drawRect;
   GLuint          vao;
   GLuint          vbo;
   GLuint          instanceVbo;
   GLuint          ibo;
-  double          lastDrawDuration;
-  double          lastFrameEndTime;
+  double          lastUpdateDur;
+  double          lastBlankTime;
+  double          lastFlushTime;
   double          mouseX;
   double          mouseY;
   PuglArea        size;
@@ -77,6 +81,13 @@ setupGl(PuglTestApp* app);
 
 static void
 teardownGl(PuglTestApp* app);
+
+static double
+refreshPeriod(const PuglView* const view)
+{
+  const int refreshRate = puglGetViewHint(view, PUGL_REFRESH_RATE);
+  return 1.0 / (double)refreshRate;
+}
 
 static void
 beginFrame(PuglView* view, PuglSpan width, PuglSpan height)
@@ -91,11 +102,24 @@ beginFrame(PuglView* view, PuglSpan width, PuglSpan height)
 }
 
 static void
-onExpose(PuglView* view)
+onUpdate(PuglView* view)
 {
   PuglTestApp*   app  = (PuglTestApp*)puglGetHandle(view);
   const PuglArea size = app->size;
   const double   time = puglGetTime(puglGetWorld(view));
+
+  for (size_t i = 0; i < app->numRects; ++i) {
+    moveRect(&app->rects[i], i, app->numRects, size.width, size.height, time);
+  }
+
+  app->lastUpdateDur = puglGetTime(puglGetWorld(view)) - time;
+}
+
+static void
+onExpose(PuglView* view)
+{
+  PuglTestApp*   app  = (PuglTestApp*)puglGetHandle(view);
+  const PuglArea size = app->size;
 
   beginFrame(view, size.width, size.height);
 
@@ -130,10 +154,6 @@ onExpose(PuglView* view)
   mouseV->fillColor[2] = 1.0f;
   mouseV->fillColor[3] = 0.5f;
 
-  for (size_t i = 0; i < app->numRects; ++i) {
-    moveRect(&app->rects[i], i, app->numRects, size.width, size.height, time);
-  }
-
   glBufferData(GL_UNIFORM_BUFFER, sizeof(proj), &proj, GL_STREAM_DRAW);
 
   glBufferSubData(GL_ARRAY_BUFFER,
@@ -148,16 +168,15 @@ onExpose(PuglView* view)
                           (GLsizei)((app->numRects + 2) * 4));
 
   ++app->framesDrawn;
-
-  app->lastFrameEndTime = puglGetTime(puglGetWorld(view));
-  app->lastDrawDuration = app->lastFrameEndTime - time;
 }
 
 static PuglStatus
 onEvent(PuglView* view, const PuglEvent* event)
 {
+  PuglStatus   st  = PUGL_SUCCESS;
   PuglTestApp* app = (PuglTestApp*)puglGetHandle(view);
 
+  traje_begin(app->tracer, puglEventTypeName(event->type));
   printEvent(event, "Event: ", app->opts.verbose);
 
   switch (event->type) {
@@ -172,18 +191,22 @@ onEvent(PuglView* view, const PuglEvent* event)
     app->size.height = event->configure.height;
     break;
   case PUGL_UPDATE:
-    puglObscureView(view);
+    onUpdate(view);
+    break;
+  case PUGL_BLANK:
+    app->lastBlankTime = puglGetTime(puglGetWorld(view));
     break;
   case PUGL_EXPOSE:
     onExpose(view);
+    break;
+  case PUGL_FLUSH:
+    app->lastFlushTime = puglGetTime(puglGetWorld(view));
     break;
   case PUGL_CLOSE:
     app->quit = 1;
     break;
   case PUGL_LOOP_ENTER:
-    puglStartTimer(view,
-                   resizeTimerId,
-                   1.0 / (double)puglGetViewHint(view, PUGL_REFRESH_RATE));
+    puglStartTimer(view, resizeTimerId, refreshPeriod(view));
     break;
   case PUGL_LOOP_LEAVE:
     puglStopTimer(view, resizeTimerId);
@@ -192,10 +215,12 @@ onEvent(PuglView* view, const PuglEvent* event)
     if (event->key.key == 'q' || event->key.key == PUGL_KEY_ESCAPE) {
       app->quit = 1;
     }
+    st = app->opts.continuous ? PUGL_SUCCESS : puglObscureView(view);
     break;
   case PUGL_MOTION:
     app->mouseX = event->motion.x;
     app->mouseY = event->motion.y;
+    st          = app->opts.continuous ? PUGL_SUCCESS : puglObscureView(view);
     break;
   case PUGL_TIMER:
     if (event->timer.id == resizeTimerId) {
@@ -206,7 +231,8 @@ onEvent(PuglView* view, const PuglEvent* event)
     break;
   }
 
-  return PUGL_SUCCESS;
+  traje_end(app->tracer, puglEventTypeName(event->type));
+  return st;
 }
 
 static Rect*
@@ -218,37 +244,6 @@ makeRects(const size_t numRects)
   }
 
   return rects;
-}
-
-static char*
-loadShader(const char* const programPath, const char* const name)
-{
-  fprintf(stderr, "Loading shader %s\n", name);
-  FILE* const file = resourceFile(programPath, PUGL_DATA_DIR, name);
-  if (!file) {
-    logError("Failed to open '%s'\n", name);
-    return NULL;
-  }
-
-  fseek(file, 0, SEEK_END);
-  const long filePos = ftell(file);
-  if (filePos <= 0) {
-    fclose(file);
-    return NULL;
-  }
-
-  fseek(file, 0, SEEK_SET);
-  const size_t fileSize = (size_t)filePos;
-  char*        source   = (char*)calloc(1, fileSize + 1U);
-
-  if (fread(source, 1, fileSize, file) != fileSize) {
-    free(source);
-    source = NULL;
-  }
-
-  fclose(file);
-
-  return source;
 }
 
 static int
@@ -266,7 +261,7 @@ parseOptions(PuglTestApp* app, int argc, char** argv)
   // Parse number of rectangles argument, if given
   if (argc >= 1) {
     app->numRects = (size_t)strtol(argv[0], &endptr, 10);
-    if (endptr != argv[0] + strlen(argv[0])) {
+    if (endptr != argv[0] + strlen(argv[0]) || app->numRects > 1000000U) {
       logError("Invalid number of rectangles: %s\n", argv[0]);
       return 1;
     }
@@ -287,7 +282,7 @@ setupPugl(PuglTestApp* app)
   puglSetWorldString(app->world, PUGL_CLASS_NAME, "PuglShaderDemo");
   puglSetViewString(app->view, PUGL_WINDOW_TITLE, "Pugl OpenGL Shader Demo");
   puglSetSizeHint(app->view, PUGL_DEFAULT_SIZE, defaultSpan, defaultSpan);
-  puglSetSizeHint(app->view, PUGL_MIN_SIZE, 128, 128);
+  puglSetSizeHint(app->view, PUGL_MIN_SIZE, 256, 256);
   puglSetSizeHint(app->view, PUGL_MAX_SIZE, 2048, 2048);
   puglSetSizeHint(app->view, PUGL_MIN_ASPECT, 1, 1);
   puglSetSizeHint(app->view, PUGL_MAX_ASPECT, 16, 9);
@@ -305,6 +300,9 @@ setupPugl(PuglTestApp* app)
   puglSetViewHint(app->view, PUGL_SWAP_INTERVAL, app->opts.sync);
   puglSetViewHint(app->view, PUGL_IGNORE_KEY_REPEAT, PUGL_TRUE);
   puglSetViewHint(app->view, PUGL_DARK_FRAME, PUGL_TRUE);
+  if (app->opts.continuous) {
+    puglSetViewHint(app->view, PUGL_CONTINUOUS, PUGL_TRUE);
+  }
   puglSetHandle(app->view, app);
   puglSetEventFunc(app->view, onEvent);
 }
@@ -312,59 +310,27 @@ setupPugl(PuglTestApp* app)
 static PuglStatus
 setupGl(PuglTestApp* app)
 {
-  // Load GL and determine the shader header to load
-  const char* headerFile = NULL;
-  if (app->opts.glApi == PUGL_OPENGL_API) {
-    if (!gladLoadGLLoader((GLADloadproc)&puglGetProcAddress)) {
-      logError("Failed to load OpenGL\n");
-      return PUGL_FAILURE;
-    }
-
-    headerFile =
-      (app->opts.glMajorVersion == 3 && app->opts.glMinorVersion == 3)
-        ? (SHADER_DIR "header_330.glsl")
-      : (app->opts.glMajorVersion == 4 && app->opts.glMinorVersion == 2)
-        ? (SHADER_DIR "header_420.glsl")
-        : NULL;
-
-  } else if (app->opts.glApi == PUGL_OPENGL_ES_API) {
-    if (!gladLoadGLES2Loader((GLADloadproc)&puglGetProcAddress)) {
-      logError("Failed to load OpenGL ES\n");
-      return PUGL_FAILURE;
-    }
-
-    headerFile =
-      (app->opts.glMajorVersion == 3 && app->opts.glMinorVersion == 2)
-        ? (SHADER_DIR "header_320_es.glsl")
-        : NULL;
-
-  } else {
-    logError("Unsupported API\n");
+  // Load GL and determine which shader header to use
+  const char* headerSource = NULL;
+  if (loadOpenGL((GLADloadproc)&puglGetProcAddress,
+                 app->opts.glApi == PUGL_OPENGL_ES_API,
+                 app->opts.glMajorVersion,
+                 app->opts.glMinorVersion,
+                 &headerSource)) {
+    logError("Failed to load OpenGL%s %d.%d\n",
+             app->opts.glApi == PUGL_OPENGL_ES_API ? " ES" : "",
+             app->opts.glMajorVersion,
+             app->opts.glMinorVersion);
     return PUGL_FAILURE;
   }
 
-  if (!headerFile) {
-    logError("Unsupported OpenGL version\n");
-    return PUGL_FAILURE;
-  }
-
-  // Load shader sources
-  char* const headerSource = loadShader(app->programPath, headerFile);
-
-  char* const vertexSource =
-    loadShader(app->programPath, SHADER_DIR "rect.vert");
-
-  char* const fragmentSource =
-    loadShader(app->programPath, SHADER_DIR "rect.frag");
-
-  // Compile rectangle shaders and program
+  // Compile rectangle vertex/fragment shaders with headers into a program
+  const char* const vertexSource   = (const char*)shaders_rect_vert;
+  const char* const fragmentSource = (const char*)shaders_rect_frag;
   if (headerSource && vertexSource && fragmentSource) {
     app->drawRect = compileProgram(headerSource, vertexSource, fragmentSource);
   }
 
-  free(fragmentSource);
-  free(vertexSource);
-  free(headerSource);
   if (!app->drawRect.program) {
     logError("Failed to compile shader program\n");
     return PUGL_FAILURE;
@@ -372,7 +338,7 @@ setupGl(PuglTestApp* app)
 
   // Get location of rectangle shader uniform block
   const GLuint globalsIndex =
-    glGetUniformBlockIndex(app->drawRect.program, "UniformBufferObject");
+    glGetUniformBlockIndex(app->drawRect.program, "RectBlock");
 
   // Generate/bind a uniform buffer for setting rectangle properties
   GLuint uboHandle = 0;
@@ -445,81 +411,67 @@ teardownGl(PuglTestApp* app)
 static double
 updateTimeout(const PuglTestApp* const app)
 {
-  if (!puglGetVisible(app->view)) {
-    return -1.0; // View is invisible (minimized), wait until something happens
+  if (!app->opts.continuous) {
+    return -1.0; // Not running continuously, wait until something hapens
   }
 
   if (!app->opts.sync) {
     return 0.0; // VSync explicitly disabled, run as fast as possible
   }
 
-  /* To minimize input latency and get smooth performance during window
-     resizing, we want to poll for events as long as possible before starting
-     to draw the next frame.  This ensures that as many events are consumed as
-     possible before starting to draw, or, equivalently, that the next rendered
-     frame represents the latest events possible.  This is particularly
-     important for mouse input and "live" window resizing, where many events
-     tend to pile up within a frame.
-
-     To do this, we keep track of the time when the last frame was finished
-     drawing, and how long it took to expose (and assume this is relatively
-     stable).  Then, we can calculate how much time there is from now until the
-     time when we should start drawing to not miss the deadline, and use that
-     as the timeout for puglUpdate().
-  */
-
-  const int    refreshRate      = puglGetViewHint(app->view, PUGL_REFRESH_RATE);
-  const double now              = puglGetTime(app->world);
-  const double nextFrameEndTime = app->lastFrameEndTime + (1.0 / refreshRate);
-  const double neededTime       = 1.5 * app->lastDrawDuration;
-  const double nextExposeTime   = nextFrameEndTime - neededTime;
-  const double timeUntilNext    = nextExposeTime - now;
-
-  return fmax(0.0, (timeUntilNext * 0.9) - 0.001);
+  // Wait until we should probably start updating and drawing the next frame
+  const int    rate         = puglGetViewHint(app->view, PUGL_REFRESH_RATE);
+  const double period       = 1.0 / rate;
+  const double now          = puglGetTime(app->world);
+  const double drawDur      = app->lastFlushTime - app->lastBlankTime;
+  const double nextFrameEnd = app->lastFlushTime + period;
+  return fmax(0.0, (nextFrameEnd - app->lastUpdateDur - drawDur) - now);
 }
 
 int
 main(int argc, char** argv)
 {
+  PuglStatus  st  = PUGL_SUCCESS;
   PuglTestApp app = {0};
 
-  app.programPath         = argv[0];
-  app.opts.glMajorVersion = 3;
-  app.opts.glMinorVersion = 3;
+  app.programPath = argv[0];
+  app.opts        = puglDefaultTestOptions();
+
+  app.tracer =
+    traje_tracer_new("pugl_shader_demo", "main", "pugl_shader_demo.json", 128);
 
   // Parse command line options
   if (parseOptions(&app, argc, argv)) {
-    puglPrintTestUsage("pugl_shader_demo", "[NUM_RECTS] [GL_MAJOR]");
+    puglPrintTestUsage("pugl_shader_demo", "[NUM_RECTS]");
     return 1;
   }
 
   // Create and configure world and view
   setupPugl(&app);
 
-  // Realize window (which will send a PUGL_REALIZE event)
-  const PuglStatus st = puglRealize(app.view);
-  if (st) {
-    return logError("Failed to create window (%s)\n", puglStrerror(st));
+  // Realize and show view
+  if ((st = puglShow(app.view, PUGL_SHOW_RAISE))) {
+    return logError("Failed to show view (%s)\n", puglStrerror(st));
   }
 
-  // Show window
+  // Print initial actual view hints (possibly updated by the backend)
   printViewHints(app.view);
-  puglShow(app.view, PUGL_SHOW_RAISE);
 
   // Grind away, drawing continuously
-  const double   startTime  = puglGetTime(app.world);
-  PuglFpsPrinter fpsPrinter = {startTime};
+  PuglFpsPrinter fpsPrinter = {puglGetTime(app.world), 0U};
   while (!app.quit) {
+    traje_begin(app.tracer, "loop");
     puglUpdate(app.world, updateTimeout(&app));
     puglPrintFps(puglGetTime(app.world), &fpsPrinter, &app.framesDrawn);
+    traje_end(app.tracer, "loop");
+    traje_flush(app.tracer);
   }
 
-  // Destroy window (which will send a PUGL_UNREALIZE event)
+  // Destroy everything
   puglFreeView(app.view);
-
-  // Free everything else
   puglFreeWorld(app.world);
   free(app.rects);
+  traje_tracer_free(app.tracer);
 
   return 0;
 }

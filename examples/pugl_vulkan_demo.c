@@ -1007,8 +1007,6 @@ onEvent(PuglView* const view, const PuglEvent* const e)
   printEvent(e, "Event: ", app->opts.verbose);
 
   switch (e->type) {
-  case PUGL_UPDATE:
-    return app->opts.continuous ? puglObscureView(view) : PUGL_SUCCESS;
   case PUGL_EXPOSE:
     return onExpose(view);
   case PUGL_CONFIGURE:
@@ -1017,11 +1015,8 @@ onEvent(PuglView* const view, const PuglEvent* const e)
     app->quit = 1;
     break;
   case PUGL_KEY_PRESS:
-    switch (e->key.key) {
-    case PUGL_KEY_ESCAPE:
-    case 'q':
+    if (e->key.key == PUGL_KEY_ESCAPE || e->key.key == 'q') {
       app->quit = 1;
-      break;
     }
     break;
   default:
@@ -1069,6 +1064,7 @@ main(int argc, char** argv)
   puglSetHandle(app.view, &app);
   puglSetBackend(app.view, puglVulkanBackend());
   puglSetViewHint(app.view, PUGL_RESIZABLE, app.opts.resizable);
+  puglSetViewHint(app.view, PUGL_CONTINUOUS, app.opts.continuous);
   puglSetEventFunc(app.view, onEvent);
   const PuglStatus st = puglRealize(app.view);
   if (st) {
@@ -1101,7 +1097,7 @@ main(int argc, char** argv)
 
   printf("Swapchain images:            %u\n", app.vk.swapchain->nImages);
 
-  PuglFpsPrinter fpsPrinter = {puglGetTime(app.world)};
+  PuglFpsPrinter fpsPrinter = {puglGetTime(app.world), 0U};
   puglShow(app.view, PUGL_SHOW_RAISE);
   while (!app.quit) {
     puglUpdate(app.world, -1.0);

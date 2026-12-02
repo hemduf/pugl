@@ -1,11 +1,15 @@
-// Copyright 2019-2022 David Robillard <d@drobilla.net>
+// Copyright 2019-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
-#include "internal.h"
 #include "mac.h"
 #include "stub.h"
 
 #include <pugl/gl.h>
+
+#import <AppKit/NSOpenGL.h>
+#import <AppKit/NSOpenGLView.h>
+#import <Foundation/NSGeometry.h>
+#import <objc/objc.h>
 
 #ifndef __MAC_10_10
 #  define NSOpenGLProfileVersion4_1Core NSOpenGLProfileVersion3_2Core
@@ -65,6 +69,11 @@ ensureHint(PuglView* const view, const PuglViewHint hint, const int value)
 - (void)draggingEnded:(id<NSDraggingInfo>)sender
 {
   [[self dragDestination] draggingEnded:sender];
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent*)event
+{
+  return YES;
 }
 
 - (id)initWithFrame:(NSRect)frame
@@ -138,7 +147,11 @@ ensureHint(PuglView* const view, const PuglViewHint hint, const int value)
 - (void)drawRect:(NSRect)rect
 {
   PuglWrapperView* wrapper = (PuglWrapperView*)[self superview];
-  [wrapper dispatchExpose:rect];
+
+  [wrapper dispatchBlank];
+  [wrapper dispatchExpose:rect type:PUGL_DAMAGE];
+  [wrapper dispatchExpose:rect type:PUGL_EXPOSE];
+  [wrapper dispatchFlush];
 }
 
 @end
@@ -150,9 +163,11 @@ puglMacGlCreate(PuglView* view)
   PuglOpenGLView* drawView = [PuglOpenGLView alloc];
 
   drawView->puglview = view;
-  [drawView initWithFrame:[impl->wrapperView bounds]];
+  drawView           = [drawView initWithFrame:[impl->wrapperView bounds]];
   if (view->hints[PUGL_RESIZABLE]) {
-    [drawView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [drawView
+      setAutoresizingMask:(NSAutoresizingMaskOptions)(NSViewWidthSizable |
+                                                      NSViewHeightSizable)];
   } else {
     [drawView setAutoresizingMask:NSViewNotSizable];
   }
@@ -177,7 +192,7 @@ puglMacGlDestroy(PuglView* view)
 }
 
 static PuglStatus
-puglMacGlEnter(PuglView* view, const PuglExposeEvent* PUGL_UNUSED(expose))
+puglMacGlEnter(PuglView* view, const bool PUGL_UNUSED(expose))
 {
   PuglOpenGLView* const drawView = (PuglOpenGLView*)view->impl->drawView;
   if (!drawView) {
@@ -189,7 +204,7 @@ puglMacGlEnter(PuglView* view, const PuglExposeEvent* PUGL_UNUSED(expose))
 }
 
 static PuglStatus
-puglMacGlLeave(PuglView* view, const PuglExposeEvent* expose)
+puglMacGlLeave(PuglView* view, const bool expose)
 {
   PuglOpenGLView* const drawView = (PuglOpenGLView*)view->impl->drawView;
 
@@ -222,22 +237,24 @@ puglGetProcAddress(const char* name)
 PuglStatus
 puglEnterContext(PuglView* view)
 {
-  return view->backend->enter(view, NULL);
+  return view->backend->enter(view, false);
 }
 
 PuglStatus
 puglLeaveContext(PuglView* view)
 {
-  return view->backend->leave(view, NULL);
+  return view->backend->leave(view, false);
 }
 
 const PuglBackend*
 puglGlBackend(void)
 {
-  static const PuglBackend backend = {puglStubConfigure,
+  static const PuglBackend backend = {puglStubAttach,
+                                      puglStubDetach,
                                       puglMacGlCreate,
                                       puglMacGlDestroy,
                                       puglMacGlEnter,
+                                      puglStubDamage,
                                       puglMacGlLeave,
                                       puglStubGetContext};
 

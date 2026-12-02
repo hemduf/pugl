@@ -1,22 +1,22 @@
-// Copyright 2012-2022 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 #define VK_NO_PROTOTYPES 1
 
-#include "internal.h"
 #include "mac.h"
 #include "stub.h"
 #include "types.h"
 
 #include <pugl/pugl.h>
-#include <pugl/stub.h>
 #include <pugl/vulkan.h>
 
 #include <vulkan/vulkan_core.h>
 #include <vulkan/vulkan_macos.h>
 
-#import <Cocoa/Cocoa.h>
+#import <AppKit/NSView.h>
+#import <Foundation/NSGeometry.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <objc/objc.h>
 
 #include <dlfcn.h>
 
@@ -30,6 +30,11 @@
 @implementation PuglVulkanView {
 @public
   PuglView* puglview;
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent*)event
+{
+  return YES;
 }
 
 - (id)initWithFrame:(NSRect)frame
@@ -65,7 +70,10 @@
 {
   (void)layer;
   PuglWrapperView* wrapper = (PuglWrapperView*)[self superview];
-  [wrapper dispatchExpose:[self bounds]];
+  [wrapper dispatchBlank];
+  [wrapper dispatchExpose:[self bounds] type:PUGL_DAMAGE];
+  [wrapper dispatchExpose:[self bounds] type:PUGL_EXPOSE];
+  [wrapper dispatchFlush];
 }
 
 @end
@@ -79,9 +87,11 @@ puglMacVulkanCreate(PuglView* view)
     NSMakeRect(0, 0, view->lastConfigure.width, view->lastConfigure.height);
 
   drawView->puglview = view;
-  [drawView initWithFrame:rect];
+  drawView           = [drawView initWithFrame:rect];
   if (view->hints[PUGL_RESIZABLE]) {
-    [drawView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [drawView
+      setAutoresizingMask:(NSAutoresizingMaskOptions)(NSViewWidthSizable |
+                                                      NSViewHeightSizable)];
   } else {
     [drawView setAutoresizingMask:NSViewNotSizable];
   }
@@ -156,10 +166,12 @@ puglGetDeviceProcAddrFunc(const PuglVulkanLoader* loader)
 const PuglBackend*
 puglVulkanBackend(void)
 {
-  static const PuglBackend backend = {puglStubConfigure,
+  static const PuglBackend backend = {puglStubAttach,
+                                      puglStubDetach,
                                       puglMacVulkanCreate,
                                       puglMacVulkanDestroy,
                                       puglStubEnter,
+                                      puglStubDamage,
                                       puglStubLeave,
                                       puglStubGetContext};
 

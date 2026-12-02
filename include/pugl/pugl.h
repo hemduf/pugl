@@ -22,42 +22,101 @@ PUGL_BEGIN_DECLS
 
 /**
    @defgroup pugl_geometry_types Geometry Types
+   Geometry types in the API are always in units of "real" pixels.
    @{
 */
 
 /**
-   A pixel coordinate within/of a view.
+   A pixel coordinate (X or Y) in/of a view.
 
-   This is used to represent coordinates in two different spaces, depending on
-   context: parent-relative and view-relative.
+   This type is used in two coordinate spaces: parent-relative coordinates _of_
+   a view, and view-relative coordinates _in_ a view.  Parent-relative
+   coordinates are relative to the top-left of the embedding parent, or to that
+   of a system-specific root.  View-relative coordinates are relative to the
+   top-left of the view.
 
-   Parent-relative coordinates of a view are relative to the top-left of the
-   parent it's embedded in, or to that of a system-specific root.  Top-level
-   positions should be between -16000 and 16000.
-
-   View-relative coordinates in a view are relative to the top-left of the
-   view.
+   Coordinates must be between -32767 and 32767 inclusive, but should be
+   between -16000 and 16000 (and in practice much smaller) for portability.
 */
 typedef int16_t PuglCoord;
 
 /**
-   A pixel span (width or height) within/of a view.
+   A pixel span (width or height) in/of a view.
 
-   The width and height of a view should be between 1 and 10000.
+   Spans must be at most 32767, but should be at most 10000 (and in practice
+   much smaller) for portability.
 */
 typedef uint16_t PuglSpan;
 
-/// A 2-dimensional position within/of a view
+/**
+   A 2-dimensional position in/of a view.
+
+   A point may be parent- or view-relative, but the origin (0, 0) is always in
+   the top left.
+*/
 typedef struct {
-  PuglCoord x;
-  PuglCoord y;
+  PuglCoord x; ///< X coordinate
+  PuglCoord y; ///< Y coordinate
 } PuglPoint;
 
-/// A 2-dimensional size within/of a view
+/// A 2-dimensional size in/of a view
 typedef struct {
-  PuglSpan width;
-  PuglSpan height;
+  PuglSpan width;  ///< Width in pixels
+  PuglSpan height; ///< Height in pixels
 } PuglArea;
+
+/**
+   @}
+   @defgroup pugl_view_style View Style
+   @{
+*/
+
+/**
+   View style flags.
+
+   Style flags reflect special modes and states supported by the window system.
+   Applications can monitor or manipulate them to improve integration.
+*/
+typedef enum {
+  /// View is mapped to a real window and potentially visible
+  PUGL_VIEW_STYLE_MAPPED = 1U << 0U,
+
+  /// View is modal, typically a dialog box of its transient parent
+  PUGL_VIEW_STYLE_MODAL = 1U << 1U,
+
+  /// View should be above most others
+  PUGL_VIEW_STYLE_ABOVE = 1U << 2U,
+
+  /// View should be below most others
+  PUGL_VIEW_STYLE_BELOW = 1U << 3U,
+
+  /// View is minimized, shaded, or otherwise invisible
+  PUGL_VIEW_STYLE_HIDDEN = 1U << 4U,
+
+  /// View is maximized to fill the screen vertically
+  PUGL_VIEW_STYLE_TALL = 1U << 5U,
+
+  /// View is maximized to fill the screen horizontally
+  PUGL_VIEW_STYLE_WIDE = 1U << 6U,
+
+  /// View is enlarged to fill the entire screen with no decorations
+  PUGL_VIEW_STYLE_FULLSCREEN = 1U << 7U,
+
+  /// View is being resized
+  PUGL_VIEW_STYLE_RESIZING = 1U << 8U,
+
+  /// View is ready for input or otherwise demanding attention
+  PUGL_VIEW_STYLE_DEMANDING = 1U << 9U,
+
+  /// View is the active window
+  PUGL_VIEW_STYLE_ACTIVE = 1U << 10U,
+} PuglViewStyleFlag;
+
+/// The maximum #PuglViewStyleFlag value
+#define PUGL_MAX_VIEW_STYLE_FLAG PUGL_VIEW_STYLE_ACTIVE
+
+/// Bitwise OR of #PuglViewStyleFlag values
+typedef uint32_t PuglViewStyleFlags;
 
 /**
    @}
@@ -72,7 +131,10 @@ typedef enum {
   PUGL_UNREALIZE,      ///< View unrealized, a #PuglUnrealizeEvent
   PUGL_CONFIGURE,      ///< View configured, a #PuglConfigureEvent
   PUGL_UPDATE,         ///< View update before draw, a #PuglUpdateEvent
-  PUGL_EXPOSE,         ///< View expose during draw, a #PuglExposeEvent
+  PUGL_BLANK,          ///< View exposure started, a #PuglBlankEvent
+  PUGL_DAMAGE,         ///< View damage to be exposed, a #PuglBlankEvent
+  PUGL_EXPOSE,         ///< View expose, a #PuglExposeEvent
+  PUGL_FLUSH,          ///< View exposure finished, a #PuglFlushEvent
   PUGL_CLOSE,          ///< View will be closed, a #PuglCloseEvent
   PUGL_FOCUS_IN,       ///< Keyboard focus entered view, a #PuglFocusEvent
   PUGL_FOCUS_OUT,      ///< Keyboard focus left view, a #PuglFocusEvent
@@ -119,50 +181,6 @@ typedef struct {
 */
 
 /**
-   View style flags.
-
-   Style flags reflect special modes and states supported by the window system.
-   Applications can monitor or manipulate them to improve integration.
-*/
-typedef enum {
-  /// View is mapped to a real window and potentially visible
-  PUGL_VIEW_STYLE_MAPPED = 1U << 0U,
-
-  /// View is modal, typically a dialog box of its transient parent
-  PUGL_VIEW_STYLE_MODAL = 1U << 1U,
-
-  /// View should be above most others
-  PUGL_VIEW_STYLE_ABOVE = 1U << 2U,
-
-  /// View should be below most others
-  PUGL_VIEW_STYLE_BELOW = 1U << 3U,
-
-  /// View is minimized, shaded, or otherwise invisible
-  PUGL_VIEW_STYLE_HIDDEN = 1U << 4U,
-
-  /// View is maximized to fill the screen vertically
-  PUGL_VIEW_STYLE_TALL = 1U << 5U,
-
-  /// View is maximized to fill the screen horizontally
-  PUGL_VIEW_STYLE_WIDE = 1U << 6U,
-
-  /// View is enlarged to fill the entire screen with no decorations
-  PUGL_VIEW_STYLE_FULLSCREEN = 1U << 7U,
-
-  /// View is being resized
-  PUGL_VIEW_STYLE_RESIZING = 1U << 8U,
-
-  /// View is ready for input or otherwise demanding attention
-  PUGL_VIEW_STYLE_DEMANDING = 1U << 9U,
-} PuglViewStyleFlag;
-
-/// The maximum #PuglViewStyleFlag value
-#define PUGL_MAX_VIEW_STYLE_FLAG PUGL_VIEW_STYLE_DEMANDING
-
-/// Bitwise OR of #PuglViewStyleFlag values
-typedef uint32_t PuglViewStyleFlags;
-
-/**
    View realize event.
 
    This is sent when a view is realized before it's first displayed, with the
@@ -183,9 +201,10 @@ typedef PuglAnyEvent PuglUnrealizeEvent;
 /**
    View configure (resize/move) event.
 
-   This is sent whenever the view is resized or moved.  The graphics context
-   isn't active during a configure event, so these values should be saved if
-   necessary and applied the next time the view is exposed.
+   This is sent whenever the view is resized or moved.  The application must
+   adapt to the given configuration, and must not attempt to reposition/resize
+   or access the graphics context while handling this event.  If necessary, the
+   values should be saved and applied during the next expose or update.
 */
 typedef struct {
   PuglEventType      type;   ///< #PUGL_CONFIGURE
@@ -194,6 +213,7 @@ typedef struct {
   PuglCoord          y;      ///< Parent-relative Y coordinate of view
   PuglSpan           width;  ///< Width of view
   PuglSpan           height; ///< Height of view
+  double             scale;  ///< Scale factor
   PuglViewStyleFlags style;  ///< Bitwise OR of #PuglViewStyleFlag flags
 } PuglConfigureEvent;
 
@@ -249,11 +269,38 @@ typedef PuglAnyEvent PuglCloseEvent;
 typedef PuglAnyEvent PuglUpdateEvent;
 
 /**
-   Expose event requiring a redraw.
+   View blank event.
 
-   This is sent when a region needs to be redrawn, with the graphics context
-   entered and activated for drawing.  The application must completely draw the
-   given region.
+   This event is sent to a view when it is about to be exposed, after the
+   graphics context is entered.
+*/
+typedef PuglAnyEvent PuglBlankEvent;
+
+/**
+   View damage event.
+
+   This is sent with the graphics context entered and activated for drawing,
+   once for every region that is being exposed (possibly several per frame).
+   The application must either draw the region immediately or commit to doing
+   so by the end of the exposure.
+*/
+typedef struct {
+  PuglEventType  type;   ///< #PUGL_DAMAGE
+  PuglEventFlags flags;  ///< Bitwise OR of #PuglEventFlag values
+  PuglCoord      x;      ///< View-relative top-left X coordinate of region
+  PuglCoord      y;      ///< View-relative top-left Y coordinate of region
+  PuglSpan       width;  ///< Width of exposed region
+  PuglSpan       height; ///< Height of exposed region
+} PuglDamageEvent;
+
+/**
+   View expose event.
+
+   With the same format as #PuglDamageEvent, this is sent once per frame at the
+   end of an exposure, after any damage events have been delivered, with the
+   graphics context sill active.  The given rectangle is a bounding box for all
+   the damage that is being exposed.  The application must finish drawing at
+   least all damaged regions.
 */
 typedef struct {
   PuglEventType  type;   ///< #PUGL_EXPOSE
@@ -263,6 +310,14 @@ typedef struct {
   PuglSpan       width;  ///< Width of exposed region
   PuglSpan       height; ///< Height of exposed region
 } PuglExposeEvent;
+
+/**
+   View flush event.
+
+   This event is sent to a view after it has been exposed and the graphics
+   context is exited.
+*/
+typedef PuglAnyEvent PuglFlushEvent;
 
 /**
    @}
@@ -752,6 +807,7 @@ typedef union {
   PuglEventType      type;      ///< Event type
   PuglButtonEvent    button;    ///< #PUGL_BUTTON_PRESS, #PUGL_BUTTON_RELEASE
   PuglConfigureEvent configure; ///< #PUGL_CONFIGURE
+  PuglDamageEvent    damage;    ///< #PUGL_DAMAGE
   PuglExposeEvent    expose;    ///< #PUGL_EXPOSE
   PuglKeyEvent       key;       ///< #PUGL_KEY_PRESS, #PUGL_KEY_RELEASE
   PuglTextEvent      text;      ///< #PUGL_TEXT
@@ -789,6 +845,7 @@ typedef enum {
   PUGL_CREATE_CONTEXT_FAILED, ///< Failed to create drawing context
   PUGL_UNSUPPORTED,           ///< Unsupported operation
   PUGL_NO_MEMORY,             ///< Failed to allocate memory
+  PUGL_CONNECT_FAILED,        ///< Failed to connect to display
 } PuglStatus;
 
 /// Return a string describing a status code
@@ -838,6 +895,48 @@ typedef enum {
 
 /// The number of #PuglStringHint values
 #define PUGL_NUM_STRING_HINTS 3U
+
+/**
+   @}
+   @defgroup pugl_native Native Types
+   Types that reflect native types for the underlying platform.
+   @{
+*/
+
+/**
+   A native world handle.
+
+   The "native world" is a system-specific handle that's shared across an
+   entire program or module.  It serves as a common denominator between Pugl,
+   applications, and the windowing system API.
+
+   iOS: This is a pointer to the `UIScreen` used by the world.
+
+   MacOS: This is a pointer to the `NSApplication`.
+
+   Windows: This is the `HMODULE` of the calling process.
+
+   X11: This is a pointer to the `Display`.
+*/
+typedef void* PuglNativeWorld;
+
+/**
+   A native view handle.
+
+   A "native view" is a system-specific handle for a view (or "window").  A
+   #PuglView is itself a native view, which may be embedded in another.  Like
+   the native world handle, this serves as a common denominator between this
+   and other APIs.
+
+   iOS: This is a pointer to a `UIView*`.
+
+   MacOS: This is a pointer to an `NSView*`.
+
+   Windows: This is a `HWND`.
+
+   X11: This is a `Window`.
+*/
+typedef uintptr_t PuglNativeView;
 
 /**
    @}
@@ -903,22 +1002,8 @@ puglSetWorldHandle(PuglWorld* world, void* handle);
 PUGL_API void*
 puglGetWorldHandle(PuglWorld* world);
 
-/**
-   Return the native world handle.
-
-   The "native world" is a system-specific handle that's shared across an
-   entire program or module.  It serves as a common denominator between Pugl,
-   applications, and the windowing system API.
-
-   X11: Returns a pointer to the `Display`.
-
-   MacOS: Returns a pointer to the `NSApplication`.
-
-   iOS: Returns a pointer to the `UIScreen` used by the world.
-
-   Windows: Returns the `HMODULE` of the calling process.
-*/
-PUGL_API void*
+/// Return the native world handle
+PUGL_API PuglNativeWorld
 puglGetNativeWorld(PuglWorld* world);
 
 /**
@@ -938,6 +1023,23 @@ puglSetWorldString(PuglWorld* world, PuglStringHint key, const char* value);
 */
 PUGL_API const char*
 puglGetWorldString(const PuglWorld* world, PuglStringHint key);
+
+/**
+   Get the default scale factor.
+
+   This can be used to get (the best guess at) the scale factor before creating
+   a view.  The parameters can be used to specify a location where a view is to
+   be created to improve accuracy in multi-display setups, but both can be zero
+   in which case the scale factor for the default display is used.
+
+   @param world The world a view will be created in.
+   @param parent The parent of the view to be created, or zero.
+   @param position The position of the view to be created.
+*/
+PUGL_API double
+puglGetWorldScaleFactor(const PuglWorld* world,
+                        PuglNativeView   parent,
+                        PuglPoint        position);
 
 /**
    Return the time in seconds.
@@ -1004,24 +1106,6 @@ typedef struct PuglBackendImpl PuglBackend;
 */
 typedef struct PuglViewImpl PuglView;
 
-/**
-   A native view handle.
-
-   A "native view" is a system-specific handle for a view (or "window").  A
-   #PuglView is itself a native view, which may be embedded in another.  Like
-   the native world handle, this serves as a common denominator between this
-   and other APIs.
-
-   X11: This is a `Window`.
-
-   MacOS: This is a pointer to an `NSView*`.
-
-   iOS: This is a pointer to a `UIView*`.
-
-   Windows: This is a `HWND`.
-*/
-typedef uintptr_t PuglNativeView;
-
 /// An integer hint for configuring a view
 typedef enum {
   PUGL_CONTEXT_API,           ///< OpenGL render API (GL/GLES)
@@ -1045,10 +1129,11 @@ typedef enum {
   PUGL_VIEW_TYPE,             ///< View type (a #PuglViewType)
   PUGL_DARK_FRAME,            ///< True if window frame should be dark
   PUGL_ACCEPT_DROP,           ///< True if view accepts dropped data
+  PUGL_CONTINUOUS,            ///< True if view should be continuously rendered
 } PuglViewHint;
 
 /// The number of #PuglViewHint values
-#define PUGL_NUM_VIEW_HINTS 21U
+#define PUGL_NUM_VIEW_HINTS 22U
 
 /// A special view hint value
 typedef enum {
@@ -1433,6 +1518,17 @@ puglRealize(PuglView* view);
 PUGL_API PuglStatus
 puglUnrealize(PuglView* view);
 
+/**
+   Apply any changed configuration hints/etc after a view has been realized.
+
+   Some hints or other properties are mainly intended for initial view
+   configuration, but may also have effects that can be applied after the view
+   has been initially configured and realized.  This function applies those
+   changes, for example by updating the window's size constraints.
+*/
+PUGL_API PuglStatus
+puglReconfigure(PuglView* view);
+
 /// A command to control the behaviour of puglShow()
 typedef enum {
   /**
@@ -1561,6 +1657,9 @@ puglObscureView(PuglView* view);
    @param y The top-left Y coordinate of the rectangle to obscure.
    @param width The width of the rectangle to obscure.
    @param height The height coordinate of the rectangle to obscure.
+
+   @return #PUGL_SUCCESS, #PUGL_BAD_CALL if currently exposing, or
+   #PUGL_BAD_PARAMETER if given region is out of range.
 */
 PUGL_API PuglStatus
 puglObscureRegion(PuglView* view,
@@ -1743,9 +1842,8 @@ puglAcceptOffer(PuglView*                 view,
    Reject data offered from a clipboard.
 
    This can be called instead of puglAcceptOffer() to explicitly reject the
-   offer.  Note that drag-and-drop will still work if this isn't called, but
-   applications should always explicitly accept or reject each data offer for
-   optimal behaviour.
+   offer.  Applications should always explicitly accept or reject each data
+   offer to avoid any issues.
 
    The region parameters specify a region of the view that will refuse the
    data, which may be used by the system to avoid sending redundant events.

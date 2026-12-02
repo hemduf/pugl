@@ -25,6 +25,8 @@ typedef struct {
   Atom WM_PROTOCOLS;
   Atom WM_DELETE_WINDOW;
   Atom PUGL_CLIENT_MSG;
+  Atom PUGL_WAKEUP_MSG;
+  Atom NET_ACTIVE_WINDOW;
   Atom NET_CLOSE_WINDOW;
   Atom NET_FRAME_EXTENTS;
   Atom NET_WM_NAME;
@@ -57,6 +59,7 @@ typedef struct {
   Atom XdndSelection;
   Atom XdndStatus;
   Atom XdndTypeList;
+  Atom text_plain;
   Atom text_uri_list;
 } PuglX11Atoms;
 
@@ -85,11 +88,14 @@ struct PuglWorldInternalsImpl {
   PuglX11Atoms atoms;
   XIM          xim;
   double       scaleFactor;
+  Window       activeWindow;
   PuglTimer*   timers;
   size_t       numTimers;
   XID          serverTimeCounter;
+  int          rrEventBase;
   int          syncEventBase;
-  bool         syncSupported;
+  bool         hasSync;
+  bool         hasRr;
 };
 
 struct PuglInternalsImpl {
@@ -97,17 +103,21 @@ struct PuglInternalsImpl {
   Window           win;
   XIC              xic;
   PuglSurface*     surface;
-  PuglEvent        pendingExpose;
+  Region           damage;
   PuglX11Clipboard clipboard;
   long             frameExtentLeft;
   long             frameExtentTop;
   PuglX11Clipboard drag;
   int              screen;
   const char*      cursorName;
+  short            fetchedRate;
   bool             mapped;
 };
 
 PUGL_WARN_UNUSED_RESULT PUGL_API PuglStatus
-puglX11Configure(PuglView* view);
+puglX11Attach(PuglView* view);
+
+PUGL_API void
+puglX11Detach(PuglView* view);
 
 #endif // PUGL_SRC_X11_H

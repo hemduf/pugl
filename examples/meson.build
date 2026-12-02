@@ -3,18 +3,24 @@
 
 data_dir = get_option('prefix') / get_option('datadir') / 'pugl-0'
 example_defines = ['-DPUGL_DATA_DIR="@0@"'.format(data_dir)]
+gl_include_directories = include_directories(['shaders'])
+modern_gl_sources = files('cube_renderer.c', 'glad/glad.c', 'shader_utils.c')
 
 stub_examples = ['pugl_print_events.c']
 
 gl_examples = [
   'pugl_clipboard_demo.c',
-  'pugl_cursor_demo.c',
-  'pugl_embed_demo.c',
+  'pugl_embed_gl_demo.c',
+  'pugl_gl2_demo.c',
   'pugl_shader_demo.c',
   'pugl_window_demo.c',
 ]
 
-cairo_examples = ['pugl_cairo_demo.c', 'pugl_management_demo.c']
+cairo_examples = [
+  'pugl_cairo_demo.c',
+  'pugl_embed_cairo_demo.c',
+  'pugl_management_demo.c',
+]
 
 vulkan_examples = ['pugl_vulkan_demo.c']
 
@@ -28,17 +34,37 @@ if warning_level == 'everything'
       '-Wno-nrvo',
       '-Wno-reserved-id-macro',
       '-Wno-reserved-identifier',
+      '-Wno-switch-enum',
     ]
+
+    if host_machine.system() == 'windows'
+      example_c_args += [
+        '-D_CRT_NONSTDC_NO_WARNINGS',
+      ]
+    endif
   elif cc.get_id() == 'gcc'
-    example_c_args += ['-Wno-float-equal']
+    example_c_args += [
+      '-Wno-float-equal',
+      '-Wno-strict-overflow',
+      '-Wno-switch-enum',
+    ]
+  elif cc.get_id() == 'msvc'
+    example_c_args += [
+      '/wd4061',  # enumerator in switch is not explicitly handled
+    ]
   endif
 
   example_c_args = cc.get_supported_arguments(example_c_args)
 endif
 example_c_args += c_suppressions
 
-if cc.get_id() == 'msvc' and warning_level in ['everything', '3', '2']
-  example_c_args += ['/D_CRT_SECURE_NO_WARNINGS']
+if (host_machine.system() == 'windows' and
+    warning_level in ['everything', '3', '2'])
+  if cc.get_id() == 'msvc'
+    example_c_args += ['/D_CRT_SECURE_NO_WARNINGS']
+  else
+    example_c_args += ['-D_CRT_SECURE_NO_WARNINGS']
+  endif
 endif
 
 subdir('shaders')
@@ -60,16 +86,15 @@ if platform == 'emscripten'
 elif host_machine.system() == 'darwin'
   # On Darwin, build examples as application bundles (required to work properly)
 
-  subdir('pugl_clipboard_demo.app')
-
   if cairo_dep.found()
     subdir('pugl_cairo_demo.app')
+    subdir('pugl_embed_cairo_demo.app')
     subdir('pugl_management_demo.app')
   endif
 
   if opengl_dep.found()
-    subdir('pugl_cursor_demo.app')
-    subdir('pugl_embed_demo.app')
+    subdir('pugl_clipboard_demo.app')
+    subdir('pugl_embed_gl_demo.app')
     subdir('pugl_shader_demo.app')
     subdir('pugl_window_demo.app')
   endif
@@ -100,28 +125,30 @@ else
   # Build GL examples
   if opengl_dep.found()
     foreach example : gl_examples
-      source = [example]
+      source = [example] + shader_headers
       target = example.split('.')[0]
-      dependencies = [m_dep, pugl_dep, pugl_gl_dep, puglutil_dep]
-      gl_args = opengl_args
-
+      c_args = example_defines + example_c_args + opengl_args
       if cc.get_id() == 'gcc' and warning_level in ['everything', '3']
-        gl_args += ['-Wno-pedantic']
+        c_args += ['-Wno-pedantic']
+      endif
+
+      dependencies = [dl_dep, m_dep, pugl_dep, pugl_gl_dep, puglutil_dep]
+
+      if target != 'pugl_gl2_demo'
+        source += modern_gl_sources
       endif
 
       if target == 'pugl_shader_demo'
-        source += ['glad/glad.c']
-        dependencies += [dl_dep]
-        gl_args += ['-D_POSIX_C_SOURCE=200809L']
-      elif target == 'pugl_print_events'
-        dependencies += [stub_backend_dep]
+        dependencies += [traje_dep]
+        c_args += traje_args
       endif
 
       executable(
         target,
         source,
-        c_args: example_defines + example_c_args + gl_args,
+        c_args: c_args,
         dependencies: dependencies,
+        include_directories: gl_include_directories,
         implicit_include_directories: false,
       )
     endforeach
@@ -134,8 +161,8 @@ else
       executable(
         target,
         example,
-        c_args: example_defines + example_c_args + cairo_args,
-        dependencies: [m_dep, pugl_dep, pugl_cairo_dep, puglutil_dep],
+        c_args: example_defines + example_c_args + traje_args,
+        dependencies: [m_dep, pugl_dep, pugl_cairo_dep, puglutil_dep, traje_dep],
         implicit_include_directories: false,
       )
     endforeach
@@ -147,11 +174,11 @@ else
       source = [example]
       target = example.split('.')[0]
       dependencies = [dl_dep, pugl_vulkan_dep, puglutil_dep]
-      defines = []
+
       executable(
         target,
         source,
-        c_args: example_defines + example_c_args + defines,
+        c_args: example_defines + example_c_args,
         dependencies: dependencies,
         implicit_include_directories: false,
       )

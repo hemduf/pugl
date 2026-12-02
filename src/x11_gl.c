@@ -1,4 +1,4 @@
-// Copyright 2012-2022 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 #include "attributes.h"
@@ -13,6 +13,7 @@
 #include <X11/X.h>
 #include <X11/Xlib.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,7 +40,7 @@ puglX11GlGetAttrib(Display* const display,
 }
 
 static PuglStatus
-puglX11GlConfigure(PuglView* view)
+puglX11GlAttach(PuglView* view)
 {
   PuglInternals* const impl    = view->impl;
   const int            screen  = impl->screen;
@@ -71,7 +72,7 @@ puglX11GlConfigure(PuglView* view)
   int          n_fbc = 0;
   GLXFBConfig* fbc   = glXChooseFBConfig(display, screen, attrs, &n_fbc);
   if (n_fbc <= 0) {
-    return PUGL_CREATE_CONTEXT_FAILED;
+    return PUGL_SET_FORMAT_FAILED;
   }
 
   surface->fb_config = fbc[0];
@@ -100,8 +101,15 @@ puglX11GlConfigure(PuglView* view)
   return PUGL_SUCCESS;
 }
 
+static void
+puglX11GlDetach(PuglView* view)
+{
+  free(view->impl->surface);
+  view->impl->surface = NULL;
+}
+
 PUGL_WARN_UNUSED_RESULT static PuglStatus
-puglX11GlEnter(PuglView* view, const PuglExposeEvent* PUGL_UNUSED(expose))
+puglX11GlEnter(PuglView* view, const bool PUGL_UNUSED(expose))
 {
   PuglX11GlSurface* surface = (PuglX11GlSurface*)view->impl->surface;
   Display* const    display = view->world->impl->display;
@@ -114,7 +122,7 @@ puglX11GlEnter(PuglView* view, const PuglExposeEvent* PUGL_UNUSED(expose))
 }
 
 PUGL_WARN_UNUSED_RESULT static PuglStatus
-puglX11GlLeave(PuglView* view, const PuglExposeEvent* expose)
+puglX11GlLeave(PuglView* view, const bool expose)
 {
   Display* const display = view->world->impl->display;
 
@@ -181,7 +189,7 @@ puglX11GlCreate(PuglView* view)
         (const uint8_t*)"glXSwapIntervalEXT");
 
     // Note that some drivers (NVidia) require the context to be entered here
-    if ((st = puglX11GlEnter(view, NULL))) {
+    if ((st = puglX11GlEnter(view, false))) {
       return st;
     }
 
@@ -196,7 +204,7 @@ puglX11GlCreate(PuglView* view)
                      GLX_SWAP_INTERVAL_EXT,
                      (unsigned int*)&view->hints[PUGL_SWAP_INTERVAL]);
 
-    if ((st = puglX11GlLeave(view, NULL))) {
+    if ((st = puglX11GlLeave(view, false))) {
       return st;
     }
   }
@@ -215,8 +223,6 @@ puglX11GlDestroy(PuglView* view)
   PuglX11GlSurface* surface = (PuglX11GlSurface*)view->impl->surface;
   if (surface) {
     glXDestroyContext(view->world->impl->display, surface->ctx);
-    free(surface);
-    view->impl->surface = NULL;
   }
 }
 
@@ -229,22 +235,24 @@ puglGetProcAddress(const char* name)
 PuglStatus
 puglEnterContext(PuglView* view)
 {
-  return view->backend->enter(view, NULL);
+  return view->backend->enter(view, false);
 }
 
 PuglStatus
 puglLeaveContext(PuglView* view)
 {
-  return view->backend->leave(view, NULL);
+  return view->backend->leave(view, false);
 }
 
 const PuglBackend*
 puglGlBackend(void)
 {
-  static const PuglBackend backend = {puglX11GlConfigure,
+  static const PuglBackend backend = {puglX11GlAttach,
+                                      puglX11GlDetach,
                                       puglX11GlCreate,
                                       puglX11GlDestroy,
                                       puglX11GlEnter,
+                                      puglStubDamage,
                                       puglX11GlLeave,
                                       puglStubGetContext};
 
