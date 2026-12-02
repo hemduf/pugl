@@ -200,6 +200,24 @@ createInstance(VulkanApp* const app)
     pushString(&extensions, &nExtensions, "VK_EXT_debug_report");
   }
 
+  // Portability drivers like MoltenVK are only enumerated on request
+  VkInstanceCreateFlags createFlags = 0U;
+#ifdef VK_KHR_portability_enumeration
+  if (hasExtension(
+        VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, extProps, nExtProps)) {
+    pushString(
+      &extensions, &nExtensions, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    createFlags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+
+    // Required by VK_KHR_portability_subset on Vulkan 1.0
+    if (hasExtension(
+          "VK_KHR_get_physical_device_properties2", extProps, nExtProps)) {
+      pushString(
+        &extensions, &nExtensions, "VK_KHR_get_physical_device_properties2");
+    }
+  }
+#endif
+
   // Get properties of supported layers
   VkLayerProperties* layerProps = AALLOC(nLayerProps, VkLayerProperties);
   vkEnumerateInstanceLayerProperties(&nLayerProps, layerProps);
@@ -230,7 +248,7 @@ createInstance(VulkanApp* const app)
   const VkInstanceCreateInfo createInfo = {
     VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     NULL,
-    0,
+    createFlags,
     &appInfo,
     COUNTED(nLayers, layers),
     COUNTED(nExtensions, extensions),
@@ -311,6 +329,20 @@ getGraphicsQueueIndex(VkSurfaceKHR     surface,
 
   free(props);
   return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+static bool
+deviceHasExtension(const VkPhysicalDevice device, const char* const name)
+{
+  uint32_t nExtProps = 0;
+  vkEnumerateDeviceExtensionProperties(device, NULL, &nExtProps, NULL);
+
+  VkExtensionProperties* extProps = AALLOC(nExtProps, VkExtensionProperties);
+  vkEnumerateDeviceExtensionProperties(device, NULL, &nExtProps, extProps);
+
+  const bool found = hasExtension(name, extProps, nExtProps);
+  free(extProps);
+  return found;
 }
 
 static bool
@@ -417,8 +449,14 @@ openDevice(VulkanState* const vk)
     return VK_NOT_READY;
   }
 
-  const float       graphicsQueuePriority = 1.0f;
-  const char* const swapchainName         = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+  const float graphicsQueuePriority = 1.0f;
+
+  // Portability implementations require enabling VK_KHR_portability_subset
+  const char* deviceExtensions[2] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL};
+  uint32_t    nDeviceExtensions   = 1U;
+  if (deviceHasExtension(vk->physicalDevice, "VK_KHR_portability_subset")) {
+    deviceExtensions[nDeviceExtensions++] = "VK_KHR_portability_subset";
+  }
 
   const VkDeviceQueueCreateInfo queueCreateInfo = {
     VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -434,7 +472,7 @@ openDevice(VulkanState* const vk)
     0,
     COUNTED(1, &queueCreateInfo),
     COUNTED(0, NULL),
-    COUNTED(1, &swapchainName),
+    COUNTED(nDeviceExtensions, deviceExtensions),
     NULL,
   };
 
