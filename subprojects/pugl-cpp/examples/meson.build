@@ -6,12 +6,12 @@ example_defines = ['-DPUGL_DATA_DIR="@0@"'.format(data_dir)]
 
 puglutil_dep = dependency('puglutil')
 
-pugl_gl_dep = dependency('pugl-gl-0', required: false, version: '>= 0.5.3')
+pugl_gl_dep = dependency('pugl-gl-0', required: false, version: '>= 0.7.1')
 
 pugl_vulkan_dep = dependency(
   'pugl-vulkan-0',
   required: false,
-  version: '>= 0.5.3',
+  version: '>= 0.7.1',
 )
 
 gl_examples = ['pugl_cpp_demo.cpp']
@@ -22,10 +22,12 @@ vulkan_examples = ['pugl_vulkan_cpp_demo.cpp']
 example_cpp_args = []
 if get_option('warning_level') == 'everything' and is_variable('cpp')
   if cpp.get_id() == 'clang'
-    example_cpp_args += ['-Wno-old-style-cast', '-Wno-switch-enum']
+    example_cpp_args += [
+      '-Wno-old-style-cast',
+      '-Wno-switch-enum',
+    ]
     if host_machine.system() == 'windows'
       example_cpp_args += [
-        '-Wno-deprecated-declarations',
         '-Wno-format-nonliteral',
         '-Wno-nonportable-system-include-path',
       ]
@@ -37,31 +39,48 @@ if get_option('warning_level') == 'everything' and is_variable('cpp')
       '-Wno-strict-overflow',
       '-Wno-switch-default',
       '-Wno-switch-enum',
-      '-Wno-unused-const-variable',
       '-Wno-useless-cast',
     ]
   elif cpp.get_id() == 'msvc'
     example_cpp_args += [
+      '/wd4061',  # enumerator in switch is not explicitly handled
       '/wd4355',  # 'this' used in base member initializer list
       '/wd4514',  # unreferenced inline function has been removed
       '/wd4868',  # may not enforce left-to-right evaluation order
-      '/wd5246',  # subobject initialization should be wrapped in braces
     ]
   endif
   example_cpp_args = cpp.get_supported_arguments(example_cpp_args)
 endif
 example_cpp_args += cpp_suppressions
 
+if (host_machine.system() == 'windows' and
+    warning_level in ['everything', '3', '2'])
+  if cpp.get_id() == 'msvc'
+    example_cpp_args += ['/D_CRT_SECURE_NO_WARNINGS']
+  else
+    example_cpp_args += ['-D_CRT_SECURE_NO_WARNINGS']
+  endif
+endif
+
 gl_args = []
 if pugl_gl_dep.found()
 
   if host_machine.system() == 'darwin'
-    gl_args += ['-DGL_SILENCE_DEPRECATION', '-Wno-deprecated-declarations']
+    gl_args += ['-DGL_SILENCE_DEPRECATION']
   endif
 
   if cpp.get_id() == 'gcc' and warning_level in ['everything', '3']
     gl_args += ['-Wno-pedantic']
   endif
+endif
+
+traje = subproject('traje')
+if not get_option('tracing').disabled()
+  traje_dep = traje.get_variable('traje_dep')
+  traje_args = ['-DTRAJE_ENABLED']
+else
+  traje_dep = traje.get_variable('traje_stub_dep')
+  traje_args = []
 endif
 
 subdir('shaders')
@@ -102,8 +121,8 @@ else
     foreach example : vulkan_examples
       source = [example]
       target = example.split('.')[0]
-      dependencies = [dl_dep, pugl_cpp_dep, pugl_vulkan_dep, puglutil_dep]
-      defines = ['-D_POSIX_C_SOURCE=200809L']
+      dependencies = [dl_dep, pugl_cpp_dep, pugl_vulkan_dep, puglutil_dep, traje_dep]
+      defines = traje_args
 
       executable(
         target,

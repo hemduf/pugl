@@ -20,15 +20,16 @@ main(void)
   assert(puglSetTextInputFlags(view, PUGL_TEXT_INPUT_HAS_TEXT) == PUGL_SUCCESS);
   assert(puglSetTextInputFlags(view, 1U << 31U) == PUGL_BAD_PARAMETER);
 
-  // PuglEventType is public ABI.  The text-edit event must remain append-only
-  // without renumbering the event values that existed before this extension.
+  // PuglEventType is public ABI.  The fork's pointer and text-edit events are
+  // appended after upstream's last event without renumbering upstream values.
+  // Upstream itself renumbered when it added BLANK, DAMAGE, and FLUSH.
   assert(PUGL_NOTHING == 0);
-  assert(PUGL_DATA == 23);
-  assert(PUGL_POINTER_DOWN == 24);
-  assert(PUGL_POINTER_MOVE == 25);
-  assert(PUGL_POINTER_UP == 26);
-  assert(PUGL_POINTER_CANCEL == 27);
-  assert(PUGL_TEXT_EDIT == 28);
+  assert(PUGL_DATA == 26);
+  assert(PUGL_POINTER_DOWN == 27);
+  assert(PUGL_POINTER_MOVE == 28);
+  assert(PUGL_POINTER_UP == 29);
+  assert(PUGL_POINTER_CANCEL == 30);
+  assert(PUGL_TEXT_EDIT == 31);
 
   PuglEvent event = {{PUGL_NOTHING, 0U}};
   event.textEdit = (PuglTextEditEvent){

@@ -447,6 +447,7 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
     (PuglCoord)lrint(frame.origin.y * scale),
     (PuglSpan)MAX(1.0, round(frame.size.width * scale)),
     (PuglSpan)MAX(1.0, round(frame.size.height * scale)),
+    (double)scale,
     puglIosViewStyle(puglview),
   };
 
@@ -455,6 +456,7 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
       puglview->lastConfigure.y == configure.y &&
       puglview->lastConfigure.width == configure.width &&
       puglview->lastConfigure.height == configure.height &&
+      puglview->lastConfigure.scale == configure.scale &&
       puglview->lastConfigure.style == configure.style) {
     return PUGL_SUCCESS;
   }
@@ -465,26 +467,69 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
   return puglDispatchEvent(puglview, &event);
 }
 
+- (void)didMoveToWindow
+{
+  [super didMoveToWindow];
+
+  // Moving to another window may change the screen and therefore the scale,
+  // which is part of the configuration (like a screen change on macOS).
+  if (puglview && puglview->stage >= PUGL_VIEW_STAGE_REALIZED) {
+    [self dispatchCurrentConfiguration];
+  }
+}
+
 - (void)dispatchExpose:(CGRect)rect
 {
-  if (!puglview || puglview->stage < PUGL_VIEW_STAGE_CONFIGURED || self.hidden) {
+  // UIKit only reports a single dirty rectangle per draw, so each exposure
+  // is a BLANK, one DAMAGE and one EXPOSE for that same region, then a FLUSH.
+  PuglView* const view = puglview;
+  if (!view || view->stage != PUGL_VIEW_STAGE_CONFIGURED || self.hidden) {
     return;
   }
 
-  const CGFloat scale = puglIosScale(puglview);
-  const PuglExposeEvent expose = {
-    PUGL_EXPOSE,
+  const CGFloat         scale  = puglIosScale(view);
+  const PuglDamageEvent damage = {
+    PUGL_DAMAGE,
     0U,
     (PuglCoord)lrint(rect.origin.x * scale),
     (PuglCoord)lrint(rect.origin.y * scale),
     (PuglSpan)MAX(1.0, ceil(rect.size.width * scale)),
     (PuglSpan)MAX(1.0, ceil(rect.size.height * scale)),
   };
+  const PuglExposeEvent expose = {
+    PUGL_EXPOSE, 0U, damage.x, damage.y, damage.width, damage.height};
 
-  PuglEvent event;
-  memset(&event, 0, sizeof(event));
-  event.expose = expose;
-  puglDispatchEvent(puglview, &event);
+  // A client callback may unrealize or free the view.  Keep this wrapper
+  // alive and stop as soon as it no longer refers to the same exposing view.
+  PuglWrapperView* const protectedSelf = [self retain];
+  PuglWorld* const       world         = view->world;
+  const PuglWorldState   oldState      = world->state;
+
+  world->state = PUGL_WORLD_EXPOSING;
+  puglDispatchSimpleEvent(view, PUGL_BLANK);
+
+  if (protectedSelf->puglview == view &&
+      view->stage == PUGL_VIEW_STAGE_BLANKED) {
+    PuglEvent event;
+    memset(&event, 0, sizeof(event));
+    event.damage = damage;
+    puglDispatchEvent(view, &event);
+
+    if (protectedSelf->puglview == view &&
+        view->stage == PUGL_VIEW_STAGE_BLANKED) {
+      memset(&event, 0, sizeof(event));
+      event.expose = expose;
+      puglDispatchEvent(view, &event);
+    }
+
+    if (protectedSelf->puglview == view &&
+        view->stage == PUGL_VIEW_STAGE_BLANKED) {
+      puglDispatchSimpleEvent(view, PUGL_FLUSH);
+    }
+  }
+
+  world->state = oldState;
+  [protectedSelf release];
 }
 
 - (PuglStatus)queueEvent:(const PuglEvent*)event
@@ -1011,24 +1056,24 @@ puglIosIsMouseTouch(UITouch* const touch)
 @end
 
 PuglWorldInternals*
-puglInitWorldInternals(PuglWorldType type, PuglWorldFlags flags)
+puglAllocWorldInternals(void)
 {
-  (void)type;
+  return (PuglWorldInternals*)calloc(1U, sizeof(PuglWorldInternals));
+}
+
+PuglStatus
+puglInitWorldInternals(PuglWorld* const world, const PuglWorldFlags flags)
+{
   (void)flags;
 
-  PuglWorldInternals* const impl =
-    (PuglWorldInternals*)calloc(1U, sizeof(PuglWorldInternals));
-  if (!impl) {
-    return NULL;
-  }
+  PuglWorldInternals* const impl = world->impl;
 
   impl->screen = [UIScreen mainScreen];
-  if (mach_timebase_info(&impl->timebaseInfo)) {
-    free(impl);
-    return NULL;
+  if (mach_timebase_info(&impl->timebaseInfo) || !impl->timebaseInfo.denom) {
+    return PUGL_UNKNOWN_ERROR;
   }
 
-  return impl;
+  return PUGL_SUCCESS;
 }
 
 void
@@ -1041,6 +1086,26 @@ void*
 puglGetNativeWorld(PuglWorld* world)
 {
   return world && world->impl ? world->impl->screen : NULL;
+}
+
+double
+puglGetWorldScaleFactor(const PuglWorld* const world,
+                        const PuglNativeView   parent,
+                        const PuglPoint        position)
+{
+  (void)position;
+
+  if (parent) {
+    UIScreen* const screen = ((UIView*)parent).window.screen;
+    if (screen) {
+      return (double)screen.scale;
+    }
+  }
+
+  UIScreen* const screen =
+    (world && world->impl && world->impl->screen) ? world->impl->screen
+                                                  : [UIScreen mainScreen];
+  return (double)screen.scale;
 }
 
 PuglInternals*
@@ -1056,6 +1121,14 @@ puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
   (void)view;
   (void)hint;
   return PUGL_SUCCESS;
+}
+
+int
+puglFetchViewHint(const PuglView* const view, const PuglViewHint hint)
+{
+  (void)view;
+  (void)hint;
+  return PUGL_DONT_CARE;
 }
 
 PuglPoint
@@ -1104,7 +1177,7 @@ puglRealize(PuglView* view)
   view->hints[PUGL_REFRESH_RATE] =
     (int)MAX(1, view->world->impl->screen.maximumFramesPerSecond);
 
-  const PuglArea size = puglGetInitialSize(view);
+  const PuglArea size = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
   const PuglPoint position = puglGetInitialPosition(view, size);
   const CGRect frame =
     puglIosRectToPoints(view, position.x, position.y, size.width, size.height);
@@ -1136,11 +1209,22 @@ puglRealize(PuglView* view)
   view->impl->textInputView = textInputView;
   [wrapper addSubview:textInputView];
 
-  if ((status = view->backend->configure(view)) ||
-      (status = view->backend->create(view))) {
+  if ((status = view->backend->attach(view))) {
+    textInputView->puglview = NULL;
+    [textInputView removeFromSuperview];
+    [textInputView release];
+    view->impl->textInputView = nil;
+    wrapper->puglview = NULL;
+    [wrapper release];
+    view->impl->wrapperView = nil;
+    return status;
+  }
+
+  if ((status = view->backend->create(view))) {
     if (view->impl->drawView) {
       view->backend->destroy(view);
     }
+    view->backend->detach(view);
     textInputView->puglview = NULL;
     [textInputView removeFromSuperview];
     [textInputView release];
@@ -1153,6 +1237,7 @@ puglRealize(PuglView* view)
 
   if (!view->impl->drawView) {
     view->backend->destroy(view);
+    view->backend->detach(view);
     textInputView->puglview = NULL;
     [textInputView removeFromSuperview];
     [textInputView release];
@@ -1178,6 +1263,7 @@ puglRealize(PuglView* view)
       [controller release];
       [window release];
       view->backend->destroy(view);
+      view->backend->detach(view);
       textInputView->puglview = NULL;
       [textInputView removeFromSuperview];
       [textInputView release];
@@ -1243,6 +1329,11 @@ puglIosReleaseViewResources(PuglView* const view)
     view->backend->destroy(view);
   }
 
+  // The backend is attached for exactly as long as the native wrapper exists
+  if (view->backend && wrapper) {
+    view->backend->detach(view);
+  }
+
   if (textInputView) {
     [textInputView removeFromSuperview];
     [textInputView release];
@@ -1300,6 +1391,21 @@ puglUnrealize(PuglView* const view)
   const PuglStatus status = puglDispatchSimpleEvent(view, PUGL_UNREALIZE);
   puglIosReleaseViewResources(view);
   return status ? status : textStatus;
+}
+
+PuglStatus
+puglReconfigure(PuglView* const view)
+{
+  if (!view || !view->impl) {
+    return PUGL_FAILURE;
+  }
+
+  // UIKit views have no window decorations or size constraints to update
+  for (unsigned i = 0U; i < PUGL_NUM_SIZE_HINTS; ++i) {
+    puglApplySizeHint(view, (PuglSizeHint)i);
+  }
+
+  return PUGL_SUCCESS;
 }
 
 PuglStatus
@@ -1596,15 +1702,9 @@ puglSendEvent(PuglView* view, const PuglEvent* event)
 }
 
 PuglStatus
-puglUpdate(PuglWorld* world, const double timeout)
+puglUpdateWorld(PuglWorld* world, const double timeout)
 {
   @autoreleasepool {
-    if (!world || world->state != PUGL_WORLD_IDLE) {
-      return PUGL_BAD_CALL;
-    }
-
-    world->state = PUGL_WORLD_UPDATING;
-
     if (world->type == PUGL_PROGRAM && timeout != 0.0) {
       NSDate* const limit =
         timeout < 0.0 ? [NSDate distantFuture]
@@ -1629,6 +1729,12 @@ puglUpdate(PuglWorld* world, const double timeout)
       if (wrapper->puglview == view &&
           !(puglIosViewStyle(view) & PUGL_VIEW_STYLE_HIDDEN)) {
         puglDispatchSimpleEvent(view, PUGL_UPDATE);
+
+        // The update handler may also have torn down the view
+        if (wrapper->puglview == view && view->hints[PUGL_CONTINUOUS] &&
+            view->impl->drawView) {
+          [view->impl->drawView setNeedsDisplay];
+        }
       }
 
       const bool sameViewAtIndex =
@@ -1642,17 +1748,22 @@ puglUpdate(PuglWorld* world, const double timeout)
       }
     }
 
-    world->state = PUGL_WORLD_IDLE;
     return PUGL_SUCCESS;
   }
+}
+
+PuglNanoseconds
+puglGetNanoseconds(const PuglWorld* const world)
+{
+  // Mach absolute time is the uptime clock that UITouch timestamps also use
+  const struct mach_timebase_info base = world->impl->timebaseInfo;
+  return (PuglNanoseconds)((mach_absolute_time() * base.numer) / base.denom);
 }
 
 double
 puglGetTime(const PuglWorld* world)
 {
-  const struct mach_timebase_info base = world->impl->timebaseInfo;
-  const double rate = (1.0E9 / base.numer) * base.denom;
-  return (double)mach_absolute_time() / rate;
+  return (double)puglGetNanoseconds(world) / 1e9;
 }
 
 PuglStatus
@@ -1676,17 +1787,36 @@ puglObscureRegion(PuglView*      view,
                   const unsigned width,
                   const unsigned height)
 {
-  if (!view || !view->impl || !view->impl->drawView) {
-    return PUGL_FAILURE;
-  }
-  if (view->world->state == PUGL_WORLD_EXPOSING) {
-    return PUGL_BAD_CALL;
-  }
-  if (!puglIsValidPosition(x, y) || !puglIsValidSize(width, height)) {
-    return PUGL_BAD_PARAMETER;
+  const PuglStatus st = puglPreObscureRegion(view, x, y, width, height);
+  if (st) {
+    return st;
   }
 
-  const CGRect rect = puglIosRectToPoints(view, x, y, width, height);
+  if (!view->impl || !view->impl->drawView) {
+    return PUGL_FAILURE;
+  }
+
+  // UIKit and Pugl both use a top-left origin, so only clipping is needed
+  const PuglArea size = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
+  if (x <= 0 && y <= 0 && (long)x + (long)width >= (long)size.width &&
+      (long)y + (long)height >= (long)size.height) {
+    [view->impl->drawView setNeedsDisplay];
+    return PUGL_SUCCESS;
+  }
+
+  const long left   = MAX(0L, (long)x);
+  const long top    = MAX(0L, (long)y);
+  const long right  = MIN((long)size.width, (long)x + (long)width);
+  const long bottom = MIN((long)size.height, (long)y + (long)height);
+  if (right <= left || bottom <= top) {
+    return PUGL_SUCCESS; // Entirely outside the view
+  }
+
+  const CGRect rect = puglIosRectToPoints(view,
+                                          (PuglCoord)left,
+                                          (PuglCoord)top,
+                                          (PuglSpan)(right - left),
+                                          (PuglSpan)(bottom - top));
   [view->impl->drawView setNeedsDisplayInRect:rect];
   return PUGL_SUCCESS;
 }

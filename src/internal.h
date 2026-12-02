@@ -33,10 +33,6 @@ puglIsValidArea(PuglArea size);
 PuglPoint
 puglGetAncestorCenter(const PuglView* view);
 
-/// Return the initial size of a view
-PuglArea
-puglGetInitialSize(const PuglView* view);
-
 /// Return the initial position of a view if known, or an invalid position
 PuglPoint
 puglGetInitialPosition(const PuglView* view, PuglArea size);
@@ -75,6 +71,14 @@ puglFilterMods(PuglMods state, PuglKey key);
 /// Prepare a view to be realized by the platform implementation if possible
 PuglStatus
 puglPreRealize(PuglView* view);
+
+/// Check if a region can be obscured
+PuglStatus
+puglPreObscureRegion(const PuglView* view,
+                     int             x,
+                     int             y,
+                     unsigned        width,
+                     unsigned        height);
 
 /// Dispatch an event with a simple `type` to `view`
 PuglStatus

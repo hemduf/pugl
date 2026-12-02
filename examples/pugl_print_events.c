@@ -22,12 +22,8 @@ onEvent(PuglView* view, const PuglEvent* event)
 
   printEvent(event, "Event: ", true);
 
-  switch (event->type) {
-  case PUGL_CLOSE:
+  if (event->type == PUGL_CLOSE) {
     app->quit = 1;
-    break;
-  default:
-    break;
   }
 
   return PUGL_SUCCESS;
@@ -36,6 +32,7 @@ onEvent(PuglView* view, const PuglEvent* event)
 int
 main(void)
 {
+  PuglStatus         st  = PUGL_SUCCESS;
   PuglPrintEventsApp app = {NULL, NULL, 0};
 
   app.world = puglNewWorld(PUGL_PROGRAM, 0);
@@ -48,12 +45,9 @@ main(void)
   puglSetHandle(app.view, &app);
   puglSetEventFunc(app.view, onEvent);
 
-  PuglStatus st = puglRealize(app.view);
-  if (st) {
-    return logError("Failed to create window (%s)\n", puglStrerror(st));
+  if ((st = puglShow(app.view, PUGL_SHOW_RAISE))) {
+    return logError("Failed to show view (%s)\n", puglStrerror(st));
   }
-
-  puglShow(app.view, PUGL_SHOW_RAISE);
 
   while (!app.quit) {
     puglUpdate(app.world, -1.0);

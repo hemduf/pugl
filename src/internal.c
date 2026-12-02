@@ -1,4 +1,4 @@
-// Copyright 2012-2025 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 #include "internal.h"
@@ -8,6 +8,7 @@
 #include <pugl/pugl.h>
 
 #include <assert.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -37,20 +38,6 @@ bool
 puglIsValidArea(const PuglArea size)
 {
   return size.width && size.height;
-}
-
-PuglArea
-puglGetInitialSize(const PuglView* const view)
-{
-  if (view->lastConfigure.type == PUGL_CONFIGURE) {
-    // Use the last configured size
-    const PuglConfigureEvent config = view->lastConfigure;
-    const PuglArea           size   = {config.width, config.height};
-    return size;
-  }
-
-  // Use the default size hint set by the application
-  return view->sizeHints[PUGL_DEFAULT_SIZE];
 }
 
 PuglPoint
@@ -206,37 +193,28 @@ puglDecodeUTF8(const uint8_t* buf)
 PuglMods
 puglFilterMods(const PuglMods state, const PuglKey key)
 {
-  switch (key) {
-  case PUGL_KEY_SHIFT_L:
-  case PUGL_KEY_SHIFT_R:
-    return state & ~(PuglMods)PUGL_MOD_SHIFT;
-  case PUGL_KEY_CTRL_L:
-  case PUGL_KEY_CTRL_R:
-    return state & ~(PuglMods)PUGL_MOD_CTRL;
-  case PUGL_KEY_ALT_L:
-  case PUGL_KEY_ALT_R:
-    return state & ~(PuglMods)PUGL_MOD_ALT;
-  case PUGL_KEY_SUPER_L:
-  case PUGL_KEY_SUPER_R:
-    return state & ~(PuglMods)PUGL_MOD_SUPER;
-  case PUGL_KEY_NUM_LOCK:
-    return state & ~(PuglMods)PUGL_MOD_NUM_LOCK;
-  case PUGL_KEY_SCROLL_LOCK:
-    return state & ~(PuglMods)PUGL_MOD_SCROLL_LOCK;
-  case PUGL_KEY_CAPS_LOCK:
-    return state & ~(PuglMods)PUGL_MOD_CAPS_LOCK;
-  default:
-    break;
-  }
+  const PuglMods mask =
+    (key == PUGL_KEY_SHIFT_L || key == PUGL_KEY_SHIFT_R)
+      ? ((PuglMods)PUGL_MOD_SHIFT)
+    : (key == PUGL_KEY_CTRL_L || key == PUGL_KEY_CTRL_R)
+      ? ((PuglMods)PUGL_MOD_CTRL)
+    : (key == PUGL_KEY_ALT_L || key == PUGL_KEY_ALT_R)
+      ? ((PuglMods)PUGL_MOD_ALT)
+    : (key == PUGL_KEY_SUPER_L || key == PUGL_KEY_SUPER_R)
+      ? ((PuglMods)PUGL_MOD_SUPER)
+    : (key == PUGL_KEY_NUM_LOCK)    ? ((PuglMods)PUGL_MOD_NUM_LOCK)
+    : (key == PUGL_KEY_SCROLL_LOCK) ? ((PuglMods)PUGL_MOD_SCROLL_LOCK)
+    : (key == PUGL_KEY_CAPS_LOCK)   ? ((PuglMods)PUGL_MOD_CAPS_LOCK)
+                                    : (PuglMods)0U;
 
-  return state;
+  return state & ~mask;
 }
 
 PuglStatus
 puglPreRealize(PuglView* const view)
 {
-  // Ensure that a backend with at least a configure method has been set
-  if (!view->backend || !view->backend->configure) {
+  // Ensure that a backend with at least an attach method has been set
+  if (!view->backend || !view->backend->attach) {
     return PUGL_BAD_BACKEND;
   }
 
@@ -250,19 +228,79 @@ puglPreRealize(PuglView* const view)
     return PUGL_BAD_CONFIGURATION;
   }
 
+  // Set the default size if the view hasn't been configured yet
+  // This way code can always use lastConfigure as the "current" size
+  if (!view->lastConfigure.type) {
+    view->lastConfigure.width  = view->sizeHints[PUGL_DEFAULT_SIZE].width;
+    view->lastConfigure.height = view->sizeHints[PUGL_DEFAULT_SIZE].height;
+  }
+
   return (view->world->state == PUGL_WORLD_EXPOSING) ? PUGL_BAD_CALL
                                                      : PUGL_SUCCESS;
+}
+
+PuglStatus
+puglPreObscureRegion(const PuglView* const view,
+                     const int             x,
+                     const int             y,
+                     const unsigned        width,
+                     const unsigned        height)
+{
+  if (view->world->state == PUGL_WORLD_EXPOSING) {
+    return PUGL_BAD_CALL; // Attempt to obscure while exposing
+  }
+
+  const PuglArea size = {view->lastConfigure.width, view->lastConfigure.height};
+  if (!width || !height || x > size.width || y > size.height) {
+    return PUGL_BAD_PARAMETER; // Parameters won't obscure anything
+  }
+
+  return PUGL_SUCCESS;
 }
 
 PuglStatus
 puglDispatchSimpleEvent(PuglView* view, const PuglEventType type)
 {
   assert(type == PUGL_REALIZE || type == PUGL_UNREALIZE ||
-         type == PUGL_UPDATE || type == PUGL_CLOSE || type == PUGL_LOOP_ENTER ||
+         type == PUGL_UPDATE || type == PUGL_BLANK || type == PUGL_FLUSH ||
+         type == PUGL_CLOSE || type == PUGL_LOOP_ENTER ||
          type == PUGL_LOOP_LEAVE);
 
   const PuglEvent event = {{type, 0U}};
   return puglDispatchEvent(view, &event);
+}
+
+static bool
+configureChanged(const PuglConfigureEvent* const last,
+                 const PuglConfigureEvent* const next)
+{
+  return (last->type != PUGL_CONFIGURE ||
+          (last->x != next->x || last->y != next->y) ||
+          (last->width != next->width || last->height != next->height) ||
+          last->style != next->style || fabs(last->scale - next->scale) > 1e-9);
+}
+
+static void
+trackConfigure(PuglView* const view, const PuglConfigureEvent* const configure)
+{
+  const PuglArea  size = view->sizeHints[PUGL_CURRENT_SIZE];
+  const PuglPoint pos  = view->positionHints[PUGL_CURRENT_POSITION];
+
+  // Reset stale "current" size or position hints overrides
+
+  if (puglIsValidSize(size.width, size.height) &&
+      (configure->width != size.width || configure->height != size.height)) {
+    view->sizeHints[PUGL_CURRENT_SIZE].width  = 0;
+    view->sizeHints[PUGL_CURRENT_SIZE].height = 0;
+  }
+
+  if (puglIsValidPosition(pos.x, pos.y) &&
+      (configure->x != pos.x || configure->y != pos.y)) {
+    view->positionHints[PUGL_CURRENT_POSITION].x = 0;
+    view->positionHints[PUGL_CURRENT_POSITION].y = 0;
+  }
+
+  view->lastConfigure = *configure;
 }
 
 PuglStatus
@@ -271,49 +309,58 @@ puglDispatchEvent(PuglView* view, const PuglEvent* event)
   PuglStatus st0 = PUGL_SUCCESS;
   PuglStatus st1 = PUGL_SUCCESS;
 
-  switch (event->type) {
-  case PUGL_NOTHING:
-    break;
-
-  case PUGL_REALIZE:
+  if (event->type == PUGL_REALIZE) {
     assert(view->stage == PUGL_VIEW_STAGE_ALLOCATED);
-    if (!(st0 = view->backend->enter(view, NULL))) {
+    if (!(st0 = view->backend->enter(view, false))) {
       st0 = view->eventFunc(view, event);
-      st1 = view->backend->leave(view, NULL);
+      st1 = view->backend->leave(view, false);
     }
     view->stage = PUGL_VIEW_STAGE_REALIZED;
-    break;
 
-  case PUGL_UNREALIZE:
+  } else if (event->type == PUGL_UNREALIZE) {
     assert(view->stage >= PUGL_VIEW_STAGE_REALIZED);
-    if (!(st0 = view->backend->enter(view, NULL))) {
+    if (!(st0 = view->backend->enter(view, false))) {
       st0 = view->eventFunc(view, event);
-      st1 = view->backend->leave(view, NULL);
+      st1 = view->backend->leave(view, false);
     }
     view->stage = PUGL_VIEW_STAGE_ALLOCATED;
-    break;
 
-  case PUGL_CONFIGURE:
-    st0                 = view->eventFunc(view, event);
-    view->lastConfigure = event->configure;
+  } else if (event->type == PUGL_CONFIGURE) {
+    if (configureChanged(&view->lastConfigure, &event->configure)) {
+      const PuglViewStage oldStage = view->stage;
+      view->stage                  = PUGL_VIEW_STAGE_CONFIGURING;
+      st0                          = view->eventFunc(view, event);
+      view->stage                  = oldStage;
+      trackConfigure(view, &event->configure);
+    }
     if (view->stage == PUGL_VIEW_STAGE_REALIZED) {
       view->stage = PUGL_VIEW_STAGE_CONFIGURED;
     }
-    break;
 
-  case PUGL_EXPOSE:
+  } else if (event->type == PUGL_BLANK) {
     assert(view->stage == PUGL_VIEW_STAGE_CONFIGURED);
-    if (!(st0 = view->backend->enter(view, &event->expose))) {
-      const PuglWorldState old_state = view->world->state;
-
-      view->world->state = PUGL_WORLD_EXPOSING;
-      st0                = view->eventFunc(view, event);
-      view->world->state = old_state;
-      st1                = view->backend->leave(view, &event->expose);
+    if (!(st0 = view->backend->enter(view, true))) {
+      st0         = view->eventFunc(view, event);
+      view->stage = PUGL_VIEW_STAGE_BLANKED;
     }
-    break;
 
-  default:
+  } else if (event->type == PUGL_DAMAGE) {
+    assert(view->stage == PUGL_VIEW_STAGE_BLANKED);
+    if (!(st0 = view->eventFunc(view, event))) {
+      st0 = view->backend->expose(view, &event->damage);
+    }
+
+  } else if (event->type == PUGL_EXPOSE) {
+    assert(view->stage == PUGL_VIEW_STAGE_BLANKED);
+    st0 = view->eventFunc(view, event);
+
+  } else if (event->type == PUGL_FLUSH) {
+    assert(view->stage == PUGL_VIEW_STAGE_BLANKED);
+    st0         = view->backend->leave(view, true);
+    st1         = view->eventFunc(view, event);
+    view->stage = PUGL_VIEW_STAGE_CONFIGURED;
+
+  } else if (event->type) {
     st0 = view->eventFunc(view, event);
   }
 

@@ -66,7 +66,11 @@ Browser event loop
 A browser main thread must not be blocked.
 Accordingly, :func:`puglUpdate` is always non-blocking on Emscripten and ignores
 its timeout argument.
-It dispatches pending Pugl update and expose work and then returns immediately.
+It dispatches pending Pugl update and exposure work (blank, damage, expose, and
+flush events) and then returns immediately.
+The browser does not track damage regions, so each exposure has a single
+damage event covering the bounding box of all regions obscured since the last
+update.
 Applications should call it from a browser-compatible loop such as
 ``emscripten_set_main_loop_arg()`` or another host-driven animation/event loop.
 Do not implement a desktop-style wait loop around :func:`puglUpdate` in the
@@ -107,8 +111,10 @@ If a non-zero parent handle cannot be resolved, realization returns
 
 Canvas CSS dimensions are logical Pugl dimensions.
 The backing buffer is scaled by ``window.devicePixelRatio`` and
-:func:`puglGetScaleFactor` reports the current browser device-pixel ratio, with
-a sane fallback if the browser does not provide one.
+:func:`puglGetScaleFactor` and :func:`puglGetWorldScaleFactor` report the
+current browser device-pixel ratio, with a sane fallback if the browser does
+not provide one, and it is also reported in the ``scale`` field of configure
+events.
 Browser resize observation produces Pugl configure events.
 
 Input and focus

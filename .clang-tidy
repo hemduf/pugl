@@ -5,16 +5,18 @@ Checks: >
   *,
   -*-macro-to-enum,
   -*-magic-numbers,
+  -*-signed-bitwise,
   -altera*,
   -bugprone-assignment-in-if-condition,
-  -bugprone-switch-missing-default-case,
-  -clang-diagnostic-unused-function,
-  -clang-diagnostic-unused-macros,
+  -bugprone-assignment-in-selection-statement,
+  -cert-exp45-c,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
   -llvmlibc-*,
   -misc-include-cleaner,
   -readability-avoid-nested-conditional-operator,
   -readability-identifier-length,
   -readability-implicit-bool-conversion,
+  -readability-trailing-comma,
 CheckOptions:
   - key:   hicpp-uppercase-literal-suffix.NewSuffixes
     value: L;U;f

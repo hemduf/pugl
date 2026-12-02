@@ -7,7 +7,7 @@ project(
   default_options: ['b_ndebug=if-release', 'buildtype=release', 'cpp_std=c++17'],
   license: 'ISC',
   meson_version: '>= 0.54.0',
-  version: '0.5.7',
+  version: '0.7.1',
 )
 
 pugl_cpp_src_root = meson.current_source_dir()
@@ -32,6 +32,9 @@ if cpp.get_id() == 'clang'
       '-Wno-c++98-compat-pedantic',
       '-Wno-cast-function-type-strict',
       '-Wno-inline',
+      '-Wno-lifetime-safety-intra-tu-constructor-suggestions',
+      '-Wno-lifetime-safety-intra-tu-suggestions',
+      '-Wno-lifetime-safety-invalidation',
       '-Wno-padded',
       '-Wno-sign-conversion',
       '-Wno-switch-default',
@@ -53,7 +56,6 @@ elif cpp.get_id() == 'gcc'
 
     if host_machine.system() == 'windows'
       cpp_suppressions += [
-        '-Wno-cast-function-type',
         '-Wno-suggest-attribute=format',
       ]
     endif
@@ -92,7 +94,7 @@ cpp_suppressions = cpp.get_supported_arguments(cpp_suppressions)
 ################
 
 dl_dep = cpp.find_library('dl', required: false)
-pugl_dep = dependency('pugl-0', version: '>= 0.5.3')
+pugl_dep = dependency('pugl-0', version: '>= 0.7.1')
 
 vulkan_dep = dependency(
   'vulkan',

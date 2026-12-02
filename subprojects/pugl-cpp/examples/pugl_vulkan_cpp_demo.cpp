@@ -1,4 +1,4 @@
-// Copyright 2019-2023 David Robillard <d@drobilla.net>
+// Copyright 2019-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 /*
@@ -17,9 +17,10 @@
 #include "sybok.hpp"
 
 #include <puglutil/demo_utils.h>
-#include <puglutil/file_utils.h>
-#include <puglutil/rects.h>
+#include <puglutil/mat.h>
+#include <puglutil/rect.h>
 #include <puglutil/test_utils.h>
+#include <traje/traje.hpp>
 
 #include <pugl/pugl.h>
 #include <pugl/pugl.hpp>
@@ -30,15 +31,15 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <cstddef>
+#include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>
+#include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -128,7 +129,7 @@ struct RenderPass {
 };
 
 /// Uniform buffer for constant data used in shaders
-struct UniformBufferObject {
+struct Uniforms {
   mat4 projection;
 };
 
@@ -183,6 +184,7 @@ struct RenderSync {
   std::vector<sk::Semaphore> renderFinished;
   std::vector<sk::Fence>     inFlight;
   size_t                     currentFrame{};
+  uint32_t                   currentImageIndex{};
 };
 
 /// Renderer that owns the above and everything required to draw
@@ -312,6 +314,7 @@ selectResizePresentMode(const sk::VulkanApi&      vk,
   return chooseBestPresentMode(
     vk, physicalDevice, surface, priorities, presentMode);
 }
+
 VkResult
 openDevice(const sk::VulkanApi&      vk,
            const sk::PhysicalDevice& physicalDevice,
@@ -494,8 +497,9 @@ findMemoryType(const sk::VulkanApi&         vk,
     vk.getPhysicalDeviceMemoryProperties(physicalDevice);
 
   for (uint32_t i = 0; i < memProperties.memoryTypeCount; ++i) {
-    if ((typeFilter & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags &
-                                    properties) == properties) {
+    if ((typeFilter & (1U << i)) &&
+        (memProperties.memoryTypes[i].propertyFlags & properties) ==
+          properties) {
       return i;
     }
   }
@@ -699,32 +703,31 @@ RenderPass::init(const sk::VulkanApi&  vk,
 }
 
 std::vector<uint32_t>
-readFile(const char* const programPath, const std::string& filename)
+readFile(const std::string& programPath, const std::string& filename)
 {
   std::cerr << "Loading shader:           " << filename << "\n";
 
-  const std::unique_ptr<FILE, int (*)(FILE*)> file{
-    resourceFile(programPath, PUGL_DATA_DIR, filename.c_str()), &fclose};
+  const auto    programDir = std::filesystem::path{programPath}.parent_path();
+  const auto    programRelative = programDir / filename;
+  const auto    mode            = std::ios::binary | std::ios::ate;
+  std::ifstream file{programRelative, mode};
+  if (!file.good()) {
+    file = std::ifstream{std::filesystem::path{PUGL_DATA_DIR} / filename, mode};
+  }
 
-  if (!file) {
+  if (!file.good()) {
     std::cerr << "Failed to open file '" << filename << "'\n";
     return {};
   }
 
-  fseek(file.get(), 0, SEEK_END);
-  const auto filePos = ftell(file.get());
-  if (filePos <= 0) {
-    return {};
-  }
-
-  const auto fileSize = static_cast<size_t>(filePos);
-  fseek(file.get(), 0, SEEK_SET);
+  const auto fileSize = static_cast<unsigned>(file.tellg());
+  file.seekg(std::ios::beg);
 
   const auto            numWords = fileSize / sizeof(uint32_t);
   std::vector<uint32_t> buffer(numWords);
 
-  if (fread(buffer.data(), sizeof(uint32_t), numWords, file.get()) !=
-      numWords) {
+  file.read(reinterpret_cast<char*>(buffer.data()), fileSize);
+  if (file.fail()) {
     buffer.clear();
   }
 
@@ -752,11 +755,8 @@ RectShaders::init(const sk::VulkanApi&  vk,
                   const GraphicsDevice& gpu,
                   const std::string&    programPath)
 {
-  auto vertShaderCode =
-    readFile(programPath.c_str(), SHADER_DIR "rect.vert.spv");
-
-  auto fragShaderCode =
-    readFile(programPath.c_str(), SHADER_DIR "rect.frag.spv");
+  const auto vertShaderCode = readFile(programPath, SHADER_DIR "rect.vert.spv");
+  const auto fragShaderCode = readFile(programPath, SHADER_DIR "rect.frag.spv");
 
   if (vertShaderCode.empty() || fragShaderCode.empty()) {
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -821,7 +821,7 @@ RectPipeline::init(const sk::VulkanApi&  vk,
   }
 
   const VkDescriptorBufferInfo bufferInfo{
-    rectData.uniformBuffer.buffer, 0, sizeof(UniformBufferObject)};
+    rectData.uniformBuffer.buffer, 0, sizeof(Uniforms)};
 
   const std::array<VkWriteDescriptorSet, 1> descriptorWrites{
     {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -1015,14 +1015,14 @@ RectData::init(const sk::VulkanApi&  vk,
          gpu.device, descriptorSetLayoutInfo, descriptorSetLayout)) ||
       (r = uniformBuffer.init(vk,
                               gpu,
-                              sizeof(UniformBufferObject),
+                              sizeof(Uniforms),
                               VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ||
       (r = vk.mapMemory(gpu.device,
                         uniformBuffer.deviceMemory,
                         0,
-                        sizeof(UniformBufferObject),
+                        sizeof(Uniforms),
                         {},
                         uniformData))) {
     return r;
@@ -1047,7 +1047,7 @@ RectData::init(const sk::VulkanApi&  vk,
     if ((r = vk.mapMemory(gpu.device,
                           modelBuffer.deviceMemory,
                           0,
-                          static_cast<VkDeviceSize>(sizeof(rectVertices)),
+                          sizeof(rectVertices),
                           {},
                           modelData))) {
       return r;
@@ -1062,7 +1062,7 @@ RectData::init(const sk::VulkanApi&  vk,
   }
 
   // Map attribute vertices (we will update them every frame)
-  const auto rectsSize = static_cast<VkDeviceSize>(sizeof(Rect) * numRects);
+  const auto rectsSize = sizeof(Rect) * numRects;
   if ((r = vk.mapMemory(gpu.device,
                         instanceBuffer.deviceMemory,
                         0,
@@ -1348,12 +1348,12 @@ getDebugReportCallback(const sk::VulkanApi&        api,
 }
 
 void
-recordCommandBuffer(sk::CommandScope&   cmd,
-                    const Swapchain&    swapchain,
-                    const RenderPass&   renderPass,
-                    const RectPipeline& rectPipeline,
-                    const RectData&     rectData,
-                    const size_t        imageIndex)
+recordCommandBuffer(const sk::CommandScope& cmd,
+                    const Swapchain&        swapchain,
+                    const RenderPass&       renderPass,
+                    const RectPipeline&     rectPipeline,
+                    const RectData&         rectData,
+                    const size_t            imageIndex)
 {
   const VkClearColorValue clearColorValue{{0.0f, 0.0f, 0.0f, 1.0f}};
   const VkClearValue      clearValue{clearColorValue};
@@ -1366,7 +1366,8 @@ recordCommandBuffer(sk::CommandScope&   cmd,
     VkRect2D{{0, 0}, swapchain.extent},
     SK_COUNTED(1, &clearValue)};
 
-  auto pass = cmd.beginRenderPass(renderPassBegin, VK_SUBPASS_CONTENTS_INLINE);
+  const auto pass =
+    cmd.beginRenderPass(renderPassBegin, VK_SUBPASS_CONTENTS_INLINE);
 
   pass.bindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, rectPipeline.pipelines[0]);
 
@@ -1439,7 +1440,9 @@ public:
 
   pugl::Status onEvent(const pugl::ConfigureEvent& event);
   pugl::Status onEvent(const pugl::UpdateEvent& event);
+  pugl::Status onEvent(const pugl::BlankEvent& event);
   pugl::Status onEvent(const pugl::ExposeEvent& event);
+  pugl::Status onEvent(const pugl::FlushEvent& event);
   pugl::Status onEvent(const pugl::LoopEnterEvent& event);
   pugl::Status onEvent(const pugl::TimerEvent& event);
   pugl::Status onEvent(const pugl::LoopLeaveEvent& event);
@@ -1462,6 +1465,7 @@ public:
   PuglTestOptions    opts;
   pugl::World        world;
   pugl::VulkanLoader loader;
+  traje::Tracer      tracer;
   View               view;
   VulkanContext      vulkan;
   GraphicsDevice     gpu;
@@ -1469,6 +1473,9 @@ public:
   RectData           rectData;
   RectShaders        rectShaders;
   uint32_t           framesDrawn{0};
+  double             lastUpdateDur{0.0};
+  double             lastBlankTime{0.0};
+  double             lastFlushTime{0.0};
   VkExtent2D         extent{512U, 512U};
   std::vector<Rect>  rects;
   double             mouseX{0.0};
@@ -1495,6 +1502,7 @@ PuglVulkanDemo::PuglVulkanDemo(const char* const      executablePath,
   , opts{o}
   , world{pugl::WorldType::program, pugl::WorldFlag::threads}
   , loader{world}
+  , tracer{"pugl_vulkan_cpp_demo", "main", "pugl_vulkan_cpp_demo.json", 128}
   , view{world, *this}
   , rects{makeRects(numRects + 2U, extent.width)}
 {}
@@ -1502,6 +1510,7 @@ PuglVulkanDemo::PuglVulkanDemo(const char* const      executablePath,
 VkResult
 recreateRenderer(PuglVulkanDemo& app)
 {
+  const auto  scope    = app.tracer.begin("recreateRenderer");
   const auto& vk       = app.vulkan.vk;
   auto&       renderer = app.renderer;
 
@@ -1527,6 +1536,8 @@ recreateRenderer(PuglVulkanDemo& app)
 pugl::Status
 View::onEvent(const pugl::ConfigureEvent& event)
 {
+  const auto scope = _app.tracer.begin("CONFIGURE");
+
   // We just record the size here and lazily resize the surface when exposed
   _app.extent = {event.width, event.height};
   _app.mode   = (event.style & PUGL_VIEW_STYLE_RESIZING) ? RenderMode::resizing
@@ -1538,19 +1549,59 @@ View::onEvent(const pugl::ConfigureEvent& event)
 pugl::Status
 View::onEvent(const pugl::UpdateEvent&)
 {
-  return obscure();
+  const auto scope = _app.tracer.begin("UPDATE");
+  const auto time  = _app.world.time();
+
+  // Animate rectangles (except mouse cursor)
+  for (size_t i = 0; i < _app.rects.size() - 2U; ++i) {
+    moveRect(&_app.rects[i],
+             i,
+             _app.rects.size(),
+             static_cast<float>(_app.extent.width),
+             static_cast<float>(_app.extent.height),
+             time);
+  }
+
+  const auto mouseX = static_cast<float>(_app.mouseX);
+  const auto mouseY = static_cast<float>(_app.mouseY);
+
+  // Update horizontal mouse cursor line (last rect)
+  Rect* const mouseH   = &_app.rects[_app.rects.size() - 1U];
+  mouseH->pos[0]       = mouseX - 8.0f;
+  mouseH->pos[1]       = mouseY - 1.0f;
+  mouseH->size[0]      = 16.0f;
+  mouseH->size[1]      = 2.0f;
+  mouseH->fillColor[0] = 1.0f;
+  mouseH->fillColor[1] = 1.0f;
+  mouseH->fillColor[2] = 1.0f;
+  mouseH->fillColor[3] = 0.5f;
+
+  // Update vertical mouse cursor line (second last rect)
+  Rect* const mouseV   = &_app.rects[_app.rects.size() - 2U];
+  mouseV->pos[0]       = mouseX - 2.0f;
+  mouseV->pos[1]       = mouseY - 8.0f;
+  mouseV->size[0]      = 2.0f;
+  mouseV->size[1]      = 16.0f;
+  mouseV->fillColor[0] = 1.0f;
+  mouseV->fillColor[1] = 1.0f;
+  mouseV->fillColor[2] = 1.0f;
+  mouseV->fillColor[3] = 0.5f;
+
+  _app.lastUpdateDur = _app.world.time() - time;
+  return pugl::Status::success;
 }
 
 VkResult
-beginFrame(PuglVulkanDemo& app, uint32_t& imageIndex)
+beginFrame(PuglVulkanDemo& app)
 {
+  const auto  scope        = app.tracer.begin("beginFrame");
   const auto& vk           = app.vulkan.vk;
   auto&       renderer     = app.renderer;
   const auto  currentFrame = app.renderer.sync.currentFrame;
   VkResult    r            = VK_SUCCESS;
 
   // Wait until we can start rendering this frame
-  auto& inFlight = renderer.sync.inFlight[currentFrame];
+  const auto& inFlight = renderer.sync.inFlight[currentFrame];
   if ((r = vk.waitForFence(app.gpu.device, inFlight)) ||
       (r = vk.resetFence(app.gpu.device, inFlight))) {
     return r;
@@ -1558,10 +1609,10 @@ beginFrame(PuglVulkanDemo& app, uint32_t& imageIndex)
 
   // Rebuild the renderer if the window size has changed
   const auto extent = renderer.swapchain.extent;
-  if (app.extent.width != extent.width || app.extent.height != extent.height) {
-    if ((r = recreateRenderer(app))) {
-      return r;
-    }
+  if ((app.extent.width != extent.width ||
+       app.extent.height != extent.height) &&
+      (r = recreateRenderer(app))) {
+    return r;
   }
 
   // Acquire the next image to render, rebuilding if necessary
@@ -1570,7 +1621,7 @@ beginFrame(PuglVulkanDemo& app, uint32_t& imageIndex)
                                      UINT64_MAX,
                                      renderer.sync.imageAvailable[currentFrame],
                                      {},
-                                     &imageIndex))) {
+                                     &renderer.sync.currentImageIndex))) {
     switch (r) {
     case VK_SUBOPTIMAL_KHR:
     case VK_ERROR_OUT_OF_DATE_KHR:
@@ -1586,70 +1637,16 @@ beginFrame(PuglVulkanDemo& app, uint32_t& imageIndex)
   return VK_SUCCESS;
 }
 
-void
-update(PuglVulkanDemo& app, const double time)
-{
-  // Animate rectangles (except mouse cursor)
-  for (size_t i = 0; i < app.rects.size() - 2U; ++i) {
-    moveRect(&app.rects[i],
-             i,
-             app.rects.size(),
-             static_cast<float>(app.extent.width),
-             static_cast<float>(app.extent.height),
-             time);
-  }
-
-  const auto mouseX = static_cast<float>(app.mouseX);
-  const auto mouseY = static_cast<float>(app.mouseY);
-
-  // Update horizontal mouse cursor line (last rect)
-  Rect* const mouseH   = &app.rects[app.rects.size() - 1U];
-  mouseH->pos[0]       = mouseX - 8.0f;
-  mouseH->pos[1]       = mouseY - 1.0f;
-  mouseH->size[0]      = 16.0f;
-  mouseH->size[1]      = 2.0f;
-  mouseH->fillColor[0] = 1.0f;
-  mouseH->fillColor[1] = 1.0f;
-  mouseH->fillColor[2] = 1.0f;
-  mouseH->fillColor[3] = 0.5f;
-
-  // Update vertical mouse cursor line (second last rect)
-  Rect* const mouseV   = &app.rects[app.rects.size() - 2U];
-  mouseV->pos[0]       = mouseX - 2.0f;
-  mouseV->pos[1]       = mouseY - 8.0f;
-  mouseV->size[0]      = 2.0f;
-  mouseV->size[1]      = 16.0f;
-  mouseV->fillColor[0] = 1.0f;
-  mouseV->fillColor[1] = 1.0f;
-  mouseV->fillColor[2] = 1.0f;
-  mouseV->fillColor[3] = 0.5f;
-
-  // Update vertex buffer
-  memcpy(app.rectData.vertexData.get(),
-         app.rects.data(),
-         sizeof(Rect) * app.rects.size());
-
-  // Update uniform buffer
-  UniformBufferObject ubo = {{}};
-  mat4Ortho(ubo.projection,
-            0.0f,
-            static_cast<float>(app.renderer.swapchain.extent.width),
-            0.0f,
-            static_cast<float>(app.renderer.swapchain.extent.height),
-            -1.0f,
-            1.0f);
-
-  memcpy(app.rectData.uniformData.get(), &ubo, sizeof(ubo));
-}
-
 VkResult
-endFrame(PuglVulkanDemo& app, const uint32_t imageIndex)
+endFrame(PuglVulkanDemo& app)
 {
+  const auto            scope    = app.tracer.begin("endFrame");
   const sk::VulkanApi&  vk       = app.vulkan.vk;
   const GraphicsDevice& gpu      = app.gpu;
   const Renderer&       renderer = app.renderer;
 
   const auto  currentFrame   = renderer.sync.currentFrame;
+  const auto  imageIndex     = renderer.sync.currentImageIndex;
   const auto& inFlight       = renderer.sync.inFlight[currentFrame];
   const auto& imageAvailable = renderer.sync.imageAvailable[currentFrame];
   const auto& renderFinished = renderer.sync.renderFinished[imageIndex];
@@ -1690,19 +1687,42 @@ endFrame(PuglVulkanDemo& app, const uint32_t imageIndex)
 }
 
 pugl::Status
-View::onEvent(const pugl::ExposeEvent&)
+View::onEvent(const pugl::BlankEvent&)
 {
-  // Acquire the next image, waiting and/or rebuilding if necessary
-  auto nextImageIndex = 0U;
-  if (beginFrame(_app, nextImageIndex)) {
+  const auto     scope = _app.tracer.begin("BLANK");
+  const VkResult r     = beginFrame(_app);
+  if (r) {
     return pugl::Status::unknownError;
   }
 
-  // Ready to go, update the data to the current time
-  update(_app, world().time());
+  _app.lastBlankTime = _app.world.time();
 
-  // Submit the frame to the queue and present it
-  endFrame(_app, nextImageIndex);
+  // Update vertex buffer
+  memcpy(_app.rectData.vertexData.get(),
+         _app.rects.data(),
+         sizeof(Rect) * _app.rects.size());
+
+  // Update uniform buffer
+  Uniforms ubo = {{}};
+  mat4Ortho(ubo.projection,
+            0.0f,
+            static_cast<float>(_app.renderer.swapchain.extent.width),
+            0.0f,
+            static_cast<float>(_app.renderer.swapchain.extent.height),
+            -1.0f,
+            1.0f);
+  memcpy(_app.rectData.uniformData.get(), &ubo, sizeof(ubo));
+
+  return pugl::Status::success;
+}
+
+pugl::Status
+View::onEvent(const pugl::ExposeEvent&)
+{
+  const auto scope = _app.tracer.begin("EXPOSE");
+
+  // Submit the frame for presentation
+  endFrame(_app);
 
   // Update frame counters
   ++_app.framesDrawn;
@@ -1713,8 +1733,18 @@ View::onEvent(const pugl::ExposeEvent&)
 }
 
 pugl::Status
+View::onEvent(const pugl::FlushEvent&)
+{
+  const auto scope   = _app.tracer.begin("FLUSH");
+  _app.lastFlushTime = _app.world.time();
+  return pugl::Status::success;
+}
+
+pugl::Status
 View::onEvent(const pugl::LoopEnterEvent&)
 {
+  const auto scope = _app.tracer.begin("LOOP_ENTER");
+
   startTimer(resizeTimerId,
              1.0 / static_cast<double>(getHint(pugl::ViewHint::refreshRate)));
 
@@ -1724,12 +1754,15 @@ View::onEvent(const pugl::LoopEnterEvent&)
 pugl::Status
 View::onEvent(const pugl::TimerEvent&)
 {
+  const auto scope = _app.tracer.begin("TIMER");
   return obscure();
 }
 
 pugl::Status
 View::onEvent(const pugl::LoopLeaveEvent&)
 {
+  const auto scope = _app.tracer.begin("LOOP_LEAVE");
+
   stopTimer(resizeTimerId);
 
   // Trigger a swapchain recreation with the normal present mode
@@ -1741,25 +1774,31 @@ View::onEvent(const pugl::LoopLeaveEvent&)
 pugl::Status
 View::onEvent(const pugl::KeyPressEvent& event)
 {
+  const auto scope = _app.tracer.begin("KEY_PRESS");
+
   if (event.key == PUGL_KEY_ESCAPE || event.key == 'q') {
     _app.quit = true;
   }
 
-  return pugl::Status::success;
+  return _app.opts.continuous ? pugl::Status::success : obscure();
 }
 
 pugl::Status
 View::onEvent(const pugl::MotionEvent& event)
 {
+  const auto scope = _app.tracer.begin("MOTION");
+
   _app.mouseX = event.x;
   _app.mouseY = event.y;
 
-  return pugl::Status::success;
+  return _app.opts.continuous ? pugl::Status::success : obscure();
 }
 
 pugl::Status
 View::onEvent(const pugl::CloseEvent&)
 {
+  const auto scope = _app.tracer.begin("CLOSE");
+
   _app.quit = true;
 
   return pugl::Status::success;
@@ -1784,6 +1823,26 @@ VulkanContext::init(const pugl::VulkanLoader& loader,
   return VK_SUCCESS;
 }
 
+double
+updateTimeout(const PuglVulkanDemo* const app)
+{
+  if (!app->opts.continuous) {
+    return -1.0; // Not running continuously, wait until something hapens
+  }
+
+  if (!app->opts.sync) {
+    return 0.0; // VSync explicitly disabled, run as fast as possible
+  }
+
+  // Wait until we should probably start updating and drawing the next frame
+  const int    rate         = app->view.getHint(pugl::ViewHint::refreshRate);
+  const double period       = 1.0 / rate;
+  const double now          = app->world.time();
+  const double drawDur      = app->lastFlushTime - app->lastBlankTime;
+  const double nextFrameEnd = app->lastFlushTime + period;
+  return fmax(0.0, (nextFrameEnd - app->lastUpdateDur - drawDur) - now);
+}
+
 int
 run(const char* const      programPath,
     const PuglTestOptions& opts,
@@ -1803,6 +1862,7 @@ run(const char* const      programPath,
   app.view.setBackend(pugl::vulkanBackend());
   app.view.setHint(pugl::ViewHint::resizable, opts.resizable);
   app.view.setHint(pugl::ViewHint::darkFrame, true);
+  app.view.setHint(pugl::ViewHint::continuous, opts.continuous);
   const pugl::Status st = app.view.realize();
   if (st != pugl::Status::success) {
     return logFail("Failed to create window", pugl::strerror(st));
@@ -1857,14 +1917,11 @@ run(const char* const      programPath,
                        app.renderer.rectPipeline,
                        app.rectData);
 
-  const int    refreshRate   = app.view.getHint(pugl::ViewHint::refreshRate);
-  const double frameDuration = 1.0 / static_cast<double>(refreshRate);
-  const double timeout       = app.opts.sync ? frameDuration * 0.8 : 0.0;
-
-  PuglFpsPrinter fpsPrinter = {app.world.time()};
+  PuglFpsPrinter fpsPrinter = {app.world.time(), 0U};
   app.view.show(pugl::ShowCommand::passive);
   while (!app.quit) {
-    app.world.update(timeout);
+    const auto scope = app.tracer.begin("loop");
+    app.world.update(updateTimeout(&app));
     puglPrintFps(app.world.time(), &fpsPrinter, &app.framesDrawn);
   }
 
@@ -1875,30 +1932,40 @@ run(const char* const      programPath,
   return 0;
 }
 
-} // namespace
-
 int
-main(int argc, char** argv)
+run(int argc, char** argv)
 {
   // Parse command line options
   const char* const     programPath = argv[0];
   const PuglTestOptions opts        = puglParseTestOptions(&argc, &argv);
   if (opts.help) {
-    puglPrintTestUsage(programPath, "");
+    puglPrintTestUsage(programPath, "[NUM_RECTS]");
     return 0;
   }
 
   // Parse number of rectangles argument, if given
-  int64_t numRects = 1000;
+  size_t numRects = 1024;
   if (argc >= 1) {
     char* endptr = nullptr; // NOLINT(misc-const-correctness)
-    numRects     = strtol(argv[0], &endptr, 10);
-    if (endptr != argv[0] + strlen(argv[0]) || numRects < 1) {
+    numRects     = static_cast<size_t>(strtol(argv[0], &endptr, 10));
+    if (endptr != argv[0] + strlen(argv[0]) || numRects > 1000000U) {
       logFail("Invalid number of rectangles", argv[0]);
       return 1;
     }
   }
 
   // Run application
-  return run(programPath, opts, static_cast<size_t>(numRects));
+  return run(programPath, opts, numRects);
+}
+
+} // namespace
+
+int
+main(int argc, char** argv)
+{
+  try {
+    return run(argc, argv);
+  } catch (std::exception& e) {
+    logFail("Caught exception", e.what());
+  }
 }

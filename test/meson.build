@@ -1,13 +1,24 @@
-# Copyright 2021-2025 David Robillard <d@drobilla.net>
+# Copyright 2021-2026 David Robillard <d@drobilla.net>
 # SPDX-License-Identifier: 0BSD OR ISC
 
 # Suppress some additional C warnings in tests
 test_c_args = []
 if get_option('warning_level') == 'everything'
   if cc.get_id() == 'clang'
-    test_c_args += ['-Wno-float-equal']
+    test_c_args += [
+      '-Wno-float-equal',
+      '-Wno-switch-enum',
+    ]
   elif cc.get_id() == 'gcc'
-    test_c_args += ['-Wno-float-equal']
+    test_c_args += [
+      '-Wno-float-equal',
+      '-Wno-strict-overflow',
+      '-Wno-switch-enum',
+    ]
+  elif cc.get_id() == 'msvc'
+    test_c_args += [
+      '/wd4061',  # enumerator in switch is not explicitly handled
+    ]
   endif
 
   test_c_args = cc.get_supported_arguments(test_c_args)
@@ -31,6 +42,7 @@ basic_tests = [
   'cursor',
   'realize',
   'redisplay',
+  'scale_factor',
   'show_hide',
   'size',
   'strerror',
@@ -181,7 +193,7 @@ if cairo_dep.found()
       executable(
         'test_' + test,
         'test_@0@.c'.format(test),
-        c_args: test_c_args + cairo_args,
+        c_args: test_c_args,
         dependencies: [pugl_dep, pugl_cairo_dep, puglutil_dep],
         implicit_include_directories: false,
       ),
