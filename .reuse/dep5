@@ -22,7 +22,16 @@ Files: examples/glad/khrplatform.h
 Copyright: 2008-2018 The Khronos Group Inc.
 License: MIT
 
+Files: examples/shaders/header_*.glsl
+Copyright: 2020-2023 David Robillard <d@drobilla.net>
+License: ISC
+
 Files: doc/*.rst resources/pugl.ipe resources/pugl.png resources/pugl.svg
 Copyright: 2021-2026 David Robillard <d@drobilla.net>
 Comment: Documentation
 License: ISC
+
+Files: doc/site/index.html
+Copyright: 2026 David Robillard <d@drobilla.net>
+Comment: Trivial site index
+License: 0BSD OR ISC

@@ -52,6 +52,8 @@
 #  define PUGL_INIT_STRUCT {0}
 #endif
 
+// NOLINTBEGIN(misc-misplaced-const,performance-no-int-to-ptr)
+
 typedef BOOL(WINAPI* PFN_SetProcessDPIAware)(void);
 typedef HRESULT(WINAPI* PFN_GetProcessDpiAwareness)(HANDLE, DWORD*);
 typedef HRESULT(WINAPI* PFN_GetScaleFactorForMonitor)(HMONITOR, DWORD*);
@@ -155,7 +157,11 @@ puglRegisterWindowClass(const char* name)
 static unsigned
 puglWinGetWindowFlags(const PuglView* const view)
 {
-  const unsigned commonFlags = WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+  const LONG_PTR preserveFlags =
+    GetWindowLongPtr(view->impl->hwnd, GWL_STYLE) & WS_VISIBLE;
+
+  const unsigned commonFlags =
+    (unsigned)preserveFlags | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
   if (view->parent) {
     return commonFlags | WS_CHILD;
   }
@@ -203,8 +209,23 @@ puglWinGetMonitor(const PuglView* const view)
   return MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
 }
 
+static int
+puglWinGetRefreshRate(const HMONITOR monitor)
+{
+  MONITORINFOEX monitorInfo;
+  monitorInfo.cbSize      = sizeof(MONITORINFOEX);
+  TCHAR* const deviceName = GetMonitorInfo(monitor, (LPMONITORINFO)&monitorInfo)
+                              ? monitorInfo.szDevice
+                              : NULL;
+
+  DEVMODE devMode;
+  memset(&devMode, 0, sizeof(devMode));
+  EnumDisplaySettings(deviceName, ENUM_CURRENT_SETTINGS, &devMode);
+  return (int)devMode.dmDisplayFrequency;
+}
+
 static double
-puglWinGetViewScaleFactor(const PuglView* const view)
+puglWinGetScaleFactor(const HMONITOR monitor)
 {
   const HMODULE shcore =
     LoadLibraryEx(TEXT("Shcore.dll"), NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -223,24 +244,37 @@ puglWinGetViewScaleFactor(const PuglView* const view)
   DWORD dpiAware    = 0;
   DWORD scaleFactor = 100;
   if (GetProcessDpiAwareness && GetScaleFactorForMonitor &&
-      !GetProcessDpiAwareness(NULL, &dpiAware) && dpiAware) {
-    GetScaleFactorForMonitor(puglWinGetMonitor(view), &scaleFactor);
+      GetProcessDpiAwareness(NULL, &dpiAware) == S_OK && dpiAware) {
+    GetScaleFactorForMonitor(monitor, &scaleFactor);
   }
 
   FreeLibrary(shcore);
   return (double)scaleFactor / 100.0;
 }
 
-PuglWorldInternals*
-puglInitWorldInternals(PuglWorldType type, PuglWorldFlags PUGL_UNUSED(flags))
+static void
+puglWinUpdateViewMonitor(PuglView* const view)
 {
-  PuglWorldInternals* impl =
-    (PuglWorldInternals*)calloc(1, sizeof(PuglWorldInternals));
-  if (!impl) {
-    return NULL;
+  const HMONITOR monitor = puglWinGetMonitor(view);
+  if (monitor != view->impl->monitor) {
+    view->impl->scaleFactor        = puglWinGetScaleFactor(monitor);
+    view->hints[PUGL_REFRESH_RATE] = puglWinGetRefreshRate(monitor);
   }
+}
 
-  if (type == PUGL_PROGRAM) {
+PuglWorldInternals*
+puglAllocWorldInternals(void)
+{
+  return (PuglWorldInternals*)calloc(1, sizeof(PuglWorldInternals));
+}
+
+PuglStatus
+puglInitWorldInternals(PuglWorld* const world,
+                       PuglWorldFlags   PUGL_UNUSED(flags))
+{
+  PuglWorldInternals* const impl = world->impl;
+
+  if (world->type == PUGL_PROGRAM) {
     HMODULE user32 =
       LoadLibraryEx(TEXT("user32.dll"), NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (user32) {
@@ -258,13 +292,30 @@ puglInitWorldInternals(PuglWorldType type, PuglWorldFlags PUGL_UNUSED(flags))
   QueryPerformanceFrequency(&frequency);
   impl->timerFrequency = (double)frequency.QuadPart;
 
-  return impl;
+  return PUGL_SUCCESS;
 }
 
-void*
+PuglNativeWorld
 puglGetNativeWorld(PuglWorld* PUGL_UNUSED(world))
 {
   return GetModuleHandle(NULL);
+}
+
+double
+puglGetWorldScaleFactor(const PuglWorld* const world,
+                        const PuglNativeView   parent,
+                        const PuglPoint        position)
+{
+  (void)world;
+
+  if (parent) {
+    return puglWinGetScaleFactor(
+      MonitorFromWindow((HWND)parent, MONITOR_DEFAULTTOPRIMARY));
+  }
+
+  const POINT point = {position.x, position.y};
+  return puglWinGetScaleFactor(
+    MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY));
 }
 
 PuglInternals*
@@ -289,28 +340,25 @@ puglRealize(PuglView* view)
     return st;
   }
 
-  // Set default depth hints if the user hasn't specified any
-  puglEnsureHint(view, PUGL_RED_BITS, 8);
-  puglEnsureHint(view, PUGL_GREEN_BITS, 8);
-  puglEnsureHint(view, PUGL_BLUE_BITS, 8);
-  puglEnsureHint(view, PUGL_ALPHA_BITS, 8);
-
-  // Get refresh rate for resize draw timer
-  DEVMODE devMode;
-  memset(&devMode, 0, sizeof(devMode));
-  EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &devMode);
-  view->hints[PUGL_REFRESH_RATE] = (int)devMode.dmDisplayFrequency;
+  // Get initial monitor, scale, and refresh rate
+  puglWinUpdateViewMonitor(view);
 
   // Register window class if necessary
   if (!puglRegisterWindowClass(view->world->strings[PUGL_CLASS_NAME])) {
     return PUGL_REGISTRATION_FAILED;
   }
 
-  // Configure and create window
-  if ((st = view->backend->configure(view)) ||
+  // Attach backend and create context
+  if ((st = view->backend->attach(view)) ||
       (st = view->backend->create(view))) {
     return st;
   }
+
+  // Set default depth hints if the user or backend hasn't given any
+  puglEnsureHint(view, PUGL_RED_BITS, 8);
+  puglEnsureHint(view, PUGL_GREEN_BITS, 8);
+  puglEnsureHint(view, PUGL_BLUE_BITS, 8);
+  puglEnsureHint(view, PUGL_ALPHA_BITS, 0);
 
   // Set basic window hints and attributes
 
@@ -318,8 +366,7 @@ puglRealize(PuglView* view)
     view, PUGL_WINDOW_TITLE, view->strings[PUGL_WINDOW_TITLE]);
   puglSetTransientParent(view, view->transientParent);
 
-  impl->scaleFactor = puglWinGetViewScaleFactor(view);
-  impl->cursor      = LoadCursor(NULL, IDC_ARROW);
+  impl->cursor = LoadCursor(NULL, IDC_ARROW);
 
   if (view->hints[PUGL_DARK_FRAME]) {
     const BOOL useDarkMode = TRUE;
@@ -352,15 +399,11 @@ puglUnrealize(PuglView* const view)
 
   if (view->backend) {
     view->backend->destroy(view);
+    view->backend->detach(view);
   }
 
   memset(&view->lastConfigure, 0, sizeof(PuglConfigureEvent));
-  ReleaseDC(impl->hwnd, impl->hdc);
-  impl->hdc = NULL;
-
-  const PuglStatus st = puglWinStatus(DestroyWindow(impl->hwnd));
-  impl->hwnd          = NULL;
-  return st;
+  return PUGL_SUCCESS;
 }
 
 PuglStatus
@@ -380,7 +423,9 @@ puglShow(PuglView* view, const PuglShowCommand command)
       break;
     case PUGL_SHOW_FORCE_RAISE:
       ShowWindow(impl->hwnd, SW_SHOWNORMAL);
-      st = SetForegroundWindow(impl->hwnd) ? PUGL_SUCCESS : PUGL_FAILURE;
+      if (!SetForegroundWindow(impl->hwnd)) {
+        st = SetActiveWindow(impl->hwnd) ? PUGL_SUCCESS : PUGL_FAILURE;
+      }
       break;
     }
   }
@@ -405,12 +450,11 @@ puglFreeViewInternals(PuglView* view)
   if (view) {
     if (view->backend) {
       view->backend->destroy(view);
+      view->backend->detach(view);
     }
 
     free(view->impl->clipboard.data);
     free(view->impl->droppedUris);
-    ReleaseDC(view->impl->hwnd, view->impl->hdc);
-    DestroyWindow(view->impl->hwnd);
     free(view->impl);
   }
 }
@@ -463,6 +507,7 @@ keySymToSpecial(const WPARAM sym, const bool ext)
   case VK_NUMLOCK:  return PUGL_KEY_NUM_LOCK;
   case VK_SNAPSHOT: return PUGL_KEY_PRINT_SCREEN;
   case VK_PAUSE:    return PUGL_KEY_PAUSE;
+  default:          break;
   }
   // clang-format on
 
@@ -475,6 +520,7 @@ keySymToSpecial(const WPARAM sym, const bool ext)
     case VK_SHIFT:   return PUGL_KEY_SHIFT_R;
     case VK_CONTROL: return PUGL_KEY_CTRL_R;
     case VK_MENU:    return PUGL_KEY_ALT_R;
+    default:         break;
     }
     // clang-format on
   } else {
@@ -485,6 +531,7 @@ keySymToSpecial(const WPARAM sym, const bool ext)
     case VK_SHIFT:   return PUGL_KEY_SHIFT_L;
     case VK_CONTROL: return PUGL_KEY_CTRL_L;
     case VK_MENU:    return PUGL_KEY_ALT_L;
+    default:         break;
     }
     // clang-format on
   }
@@ -493,7 +540,7 @@ keySymToSpecial(const WPARAM sym, const bool ext)
 }
 
 static bool
-is_toggled(int vkey)
+isToggled(const int vkey)
 {
   return (unsigned)GetKeyState(vkey) & 1U;
 }
@@ -506,9 +553,9 @@ getModifiers(void)
                      ((GetKeyState(VK_MENU) < 0) ? PUGL_MOD_ALT : 0) |
                      ((GetKeyState(VK_LWIN) < 0) ? PUGL_MOD_SUPER : 0) |
                      ((GetKeyState(VK_RWIN) < 0) ? PUGL_MOD_SUPER : 0) |
-                     (is_toggled(VK_NUMLOCK) ? PUGL_MOD_NUM_LOCK : 0) |
-                     (is_toggled(VK_SCROLL) ? PUGL_MOD_SCROLL_LOCK : 0) |
-                     (is_toggled(VK_CAPITAL) ? PUGL_MOD_CAPS_LOCK : 0)));
+                     (isToggled(VK_NUMLOCK) ? PUGL_MOD_NUM_LOCK : 0) |
+                     (isToggled(VK_SCROLL) ? PUGL_MOD_SCROLL_LOCK : 0) |
+                     (isToggled(VK_CAPITAL) ? PUGL_MOD_CAPS_LOCK : 0)));
 }
 
 static void
@@ -662,6 +709,7 @@ handleConfigure(PuglView* view, PuglEvent* event)
   event->configure.y      = (PuglCoord)rect.top;
   event->configure.width  = (PuglSpan)width;
   event->configure.height = (PuglSpan)height;
+  event->configure.scale  = view->impl->scaleFactor;
 
   event->configure.style =
     ((view->impl->mapped ? (unsigned)PUGL_VIEW_STYLE_MAPPED : 0U) |
@@ -670,7 +718,8 @@ handleConfigure(PuglView* view, PuglEvent* event)
      (view->impl->minimized ? (unsigned)PUGL_VIEW_STYLE_HIDDEN : 0U) |
      (view->impl->maximized
         ? (unsigned)(PUGL_VIEW_STYLE_TALL | PUGL_VIEW_STYLE_WIDE)
-        : 0U));
+        : 0U) |
+     (view->impl->activated ? (unsigned)PUGL_VIEW_STYLE_ACTIVE : 0U));
 
   return rect;
 }
@@ -696,6 +745,113 @@ handleCrossing(PuglView* view, const PuglEventType type, POINT pos)
   PuglEvent crossingEvent = {{type, 0U}};
   crossingEvent.crossing  = ev;
   puglDispatchEvent(view, &crossingEvent);
+}
+
+static void
+handleDropFiles(PuglView* const view, const HDROP drop, PuglEvent* const event)
+{
+  PuglInternals* const impl = view->impl;
+
+  POINT pt = {0, 0};
+  if (!DragQueryPoint(drop, &pt)) {
+    impl->droppedUrisLen  = 0;
+    impl->dropOfferActive = false;
+    impl->dropAccepted    = false;
+    DragFinish(drop);
+    return;
+  }
+
+  const UINT numFiles       = DragQueryFile(drop, 0xFFFFFFFF, NULL, 0);
+  TCHAR      path[MAX_PATH] = {0};
+  TCHAR      url[2048]      = {0};
+
+  impl->droppedUrisLen = 0;
+  for (UINT i = 0; i < numFiles; ++i) {
+    const UINT pathLen = sizeof(path) / sizeof(TCHAR);
+    if (DragQueryFile(drop, i, path, pathLen)) {
+      DWORD         urlLen = sizeof(url) / sizeof(TCHAR);
+      const HRESULT hres   = UrlCreateFromPath(path, url, &urlLen, 0);
+      if (!FAILED(hres)) {
+#ifdef UNICODE
+        const int utf8Len =
+          WideCharToMultiByte(CP_UTF8, 0, url, -1, NULL, 0, NULL, NULL);
+        if (utf8Len <= 0) {
+          continue;
+        }
+
+        const size_t uriLen  = (size_t)utf8Len - 1U;
+        char* const  resized = (char*)realloc(
+          impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
+        if (!resized) {
+          continue;
+        }
+
+        impl->droppedUris = resized;
+        char* const end   = impl->droppedUris + impl->droppedUrisLen;
+        if (!WideCharToMultiByte(
+              CP_UTF8, 0, url, -1, end, utf8Len, NULL, NULL)) {
+          continue;
+        }
+#else
+        const size_t uriLen  = (size_t)urlLen;
+        char* const  resized = (char*)realloc(
+          impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
+        if (!resized) {
+          continue;
+        }
+
+        impl->droppedUris = resized;
+        memcpy(impl->droppedUris + impl->droppedUrisLen, url, uriLen + 1U);
+#endif
+
+        impl->droppedUrisLen += uriLen;
+        impl->droppedUris[impl->droppedUrisLen++] = '\n';
+        impl->droppedUris[impl->droppedUrisLen]   = 0;
+      }
+    }
+  }
+  DragFinish(drop);
+
+  if (!impl->droppedUrisLen) {
+    return;
+  }
+
+  const PuglEventFlags     flags = event->any.flags;
+  const double             time  = GetMessageTime() / 1e3;
+  const PuglDataOfferEvent offer = {
+    PUGL_DATA_OFFER,
+    flags,
+    time,
+    (double)pt.x,
+    (double)pt.y,
+    PUGL_CLIPBOARD_DRAG,
+  };
+
+  PuglEvent offerEvent;
+  offerEvent.offer = offer;
+
+  // WM_DROPFILES arrives after the native drop, so the offer is only a
+  // Pugl-level decision: rejecting it suppresses delivery of PUGL_DATA.
+  impl->dropOfferActive        = true;
+  impl->dropAccepted           = false;
+  const PuglStatus offerStatus = puglDispatchEvent(view, &offerEvent);
+  const bool       accepted    = !offerStatus && impl->dropAccepted;
+  impl->dropOfferActive        = false;
+  impl->dropAccepted           = false;
+
+  if (accepted) {
+    const PuglDataEvent data = {
+      PUGL_DATA,
+      flags,
+      time,
+      (double)pt.x,
+      (double)pt.y,
+      PUGL_CLIPBOARD_DRAG,
+      0U,
+    };
+
+    event->data = data;
+  }
 }
 
 static void
@@ -737,13 +893,69 @@ constrainAspect(const PuglView* const view,
                   : a > maxA ? (LONG)((float)size->right - (h * maxA))
                              : size->left);
     break;
+  default:
+    break;
   }
+}
+
+static LRESULT
+handlePaint(PuglView* view)
+{
+  typedef struct {
+    RGNDATAHEADER rdh;
+    RECT          rects[32];
+  } RegionData;
+
+  // Get the update region
+  HRGN      hrng = CreateRectRgn(0, 0, 0, 0);
+  const int rc   = GetUpdateRgn(view->impl->hwnd, hrng, FALSE);
+  if (rc == ERROR || rc == NULLREGION) {
+    return 0;
+  }
+
+  // ... and its bounding rect
+  RECT rect = {0, 0, 0, 0};
+  GetUpdateRect(view->impl->hwnd, &rect, false);
+
+  // Blank to set up the graphics context and clear the update region
+  const PuglWorldState oldState = view->world->state;
+  view->world->state            = PUGL_WORLD_EXPOSING;
+  puglDispatchSimpleEvent(view, PUGL_BLANK);
+
+  // Dispatch every damaged rect
+  RegionData region = {
+    {sizeof(RGNDATAHEADER), RDH_RECTANGLES, 0U, 0U, {0, 0, 0, 0}}, {{0}}};
+  GetRegionData(hrng, sizeof(region), (LPRGNDATA)&region);
+  for (DWORD r = 0U; r < region.rdh.nCount; ++r) {
+    const PuglEvent event = {
+      .damage = {PUGL_DAMAGE,
+                 0U,
+                 (PuglCoord)region.rects[r].left,
+                 (PuglCoord)region.rects[r].top,
+                 (PuglSpan)(region.rects[r].right - region.rects[r].left),
+                 (PuglSpan)(region.rects[r].bottom - region.rects[r].top)}};
+    puglDispatchEvent(view, &event);
+  }
+
+  // Dispatch expose for the bounding box of all damage
+  const PuglEvent event = {.expose = {PUGL_EXPOSE,
+                                      0U,
+                                      (PuglCoord)rect.left,
+                                      (PuglCoord)rect.top,
+                                      (PuglSpan)(rect.right - rect.left),
+                                      (PuglSpan)(rect.bottom - rect.top)}};
+  puglDispatchEvent(view, &event);
+
+  // Delete region object and flush to finish paint
+  DeleteObject(hrng);
+  puglDispatchSimpleEvent(view, PUGL_FLUSH);
+  view->world->state = oldState;
+  return 0;
 }
 
 static LRESULT
 handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
 {
-  PuglInternals*  impl      = view->impl;
   PuglEvent       event     = {{PUGL_NOTHING, 0U}};
   RECT            rect      = {0, 0, 0, 0};
   POINT           pt        = {0, 0};
@@ -756,6 +968,10 @@ handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
   }
 
   switch (message) {
+  case WM_ACTIVATE:
+    view->impl->activated = wParam == WA_ACTIVE || wParam == WA_CLICKACTIVE;
+    handleConfigure(view, &event);
+    break;
   case WM_SETCURSOR:
     if (LOWORD(lParam) == HTCLIENT) {
       SetCursor(view->impl->cursor);
@@ -774,8 +990,11 @@ handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
     view->impl->mapped = wParam;
     handleConfigure(view, &event);
     break;
+  case WM_DEVICECHANGE:
+  case WM_DEVMODECHANGE:
   case WM_DISPLAYCHANGE:
-    view->impl->scaleFactor = puglWinGetViewScaleFactor(view);
+    puglWinUpdateViewMonitor(view);
+    handleConfigure(view, &event);
     break;
   case WM_WINDOWPOSCHANGED:
     view->impl->minimized = false;
@@ -787,6 +1006,7 @@ handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
         view->impl->maximized = true;
       }
     }
+    puglWinUpdateViewMonitor(view);
     handleConfigure(view, &event);
     break;
   case WM_SIZING:
@@ -797,103 +1017,7 @@ handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
     }
     break;
   case WM_DROPFILES:
-    if (DragQueryPoint((HDROP)wParam, &pt)) {
-      const HDROP drop           = (HDROP)wParam;
-      const UINT  numFiles       = DragQueryFile(drop, 0xFFFFFFFF, NULL, 0);
-      TCHAR       path[MAX_PATH] = {0};
-      TCHAR       url[2048]      = {0};
-
-      impl->droppedUrisLen = 0;
-      for (UINT i = 0; i < numFiles; ++i) {
-        const UINT pathLen = sizeof(path) / sizeof(TCHAR);
-        if (DragQueryFile(drop, i, path, pathLen)) {
-          DWORD         urlLen = sizeof(url) / sizeof(TCHAR);
-          const HRESULT hres   = UrlCreateFromPath(path, url, &urlLen, 0);
-          if (!FAILED(hres)) {
-#ifdef UNICODE
-            const int utf8Len =
-              WideCharToMultiByte(CP_UTF8, 0, url, -1, NULL, 0, NULL, NULL);
-            if (utf8Len <= 0) {
-              continue;
-            }
-
-            const size_t uriLen = (size_t)utf8Len - 1U;
-            char* const resized = (char*)realloc(
-              impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
-            if (!resized) {
-              continue;
-            }
-
-            impl->droppedUris = resized;
-            char* const end   = impl->droppedUris + impl->droppedUrisLen;
-            if (!WideCharToMultiByte(
-                  CP_UTF8, 0, url, -1, end, utf8Len, NULL, NULL)) {
-              continue;
-            }
-#else
-            const size_t uriLen = (size_t)urlLen;
-            char* const resized = (char*)realloc(
-              impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
-            if (!resized) {
-              continue;
-            }
-
-            impl->droppedUris = resized;
-            memcpy(impl->droppedUris + impl->droppedUrisLen, url, uriLen + 1U);
-#endif
-
-            impl->droppedUrisLen += uriLen;
-            impl->droppedUris[impl->droppedUrisLen++] = '\n';
-            impl->droppedUris[impl->droppedUrisLen]   = 0;
-          }
-        }
-      }
-      DragFinish(drop);
-
-      if (!impl->droppedUrisLen) {
-        break;
-      }
-
-      const PuglEventFlags flags = event.any.flags;
-      const double         time  = GetMessageTime() / 1e3;
-      const PuglDataOfferEvent offer = {
-        PUGL_DATA_OFFER,
-        flags,
-        time,
-        (double)pt.x,
-        (double)pt.y,
-        PUGL_CLIPBOARD_DRAG,
-      };
-
-      PuglEvent offerEvent;
-      offerEvent.offer = offer;
-
-      impl->dropOfferActive = true;
-      impl->dropAccepted    = false;
-      const PuglStatus offerStatus = puglDispatchEvent(view, &offerEvent);
-      const bool accepted = !offerStatus && impl->dropAccepted;
-      impl->dropOfferActive = false;
-      impl->dropAccepted    = false;
-
-      if (accepted) {
-        const PuglDataEvent data = {
-          PUGL_DATA,
-          flags,
-          time,
-          (double)pt.x,
-          (double)pt.y,
-          PUGL_CLIPBOARD_DRAG,
-          0U,
-        };
-
-        event.data = data;
-      }
-    } else {
-      impl->droppedUrisLen = 0;
-      impl->dropOfferActive = false;
-      impl->dropAccepted    = false;
-      DragFinish((HDROP)wParam);
-    }
+    handleDropFiles(view, (HDROP)wParam, &event);
     break;
   case WM_ENTERSIZEMOVE:
     view->resizing = true;
@@ -928,12 +1052,7 @@ handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
     }
     break;
   case WM_PAINT:
-    GetUpdateRect(view->impl->hwnd, &rect, false);
-    event.expose.type   = PUGL_EXPOSE;
-    event.expose.x      = (PuglCoord)rect.left;
-    event.expose.y      = (PuglCoord)rect.top;
-    event.expose.width  = (PuglSpan)(rect.right - rect.left);
-    event.expose.height = (PuglSpan)(rect.bottom - rect.top);
+    handlePaint(view);
     break;
   case WM_ERASEBKGND:
     return true;
@@ -1095,6 +1214,19 @@ styleIsMaximized(const PuglViewStyleFlags flags)
   return (flags & PUGL_VIEW_STYLE_TALL) && (flags & PUGL_VIEW_STYLE_WIDE);
 }
 
+static void
+updateWindowStyle(PuglView* const view)
+{
+  const HWND hwnd = view->impl->hwnd;
+  SetWindowLongPtr(hwnd, GWL_STYLE, (LONG)puglWinGetWindowFlags(view));
+  SetWindowLongPtr(hwnd, GWL_EXSTYLE, (LONG)puglWinGetWindowExFlags(view));
+
+  const UINT flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
+                     SWP_NOREDRAW | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE;
+
+  SetWindowPos(view->impl->hwnd, HWND_TOP, 0, 0, 0, 0, flags);
+}
+
 PuglStatus
 puglSetViewStyle(PuglView* const view, const PuglViewStyleFlags flags)
 {
@@ -1108,21 +1240,11 @@ puglSetViewStyle(PuglView* const view, const PuglViewStyleFlags flags)
       continue;
     }
 
-    switch (mask) {
-    case PUGL_VIEW_STYLE_MODAL:
-    case PUGL_VIEW_STYLE_TALL:
-    case PUGL_VIEW_STYLE_WIDE:
-      break;
-
-    case PUGL_VIEW_STYLE_HIDDEN:
+    if (mask == PUGL_VIEW_STYLE_HIDDEN) {
       ShowWindow(impl->hwnd, newValue ? SW_SHOWMINIMIZED : SW_RESTORE);
-      break;
-
-    case PUGL_VIEW_STYLE_FULLSCREEN:
+    } else if (mask == PUGL_VIEW_STYLE_FULLSCREEN) {
       impl->fullscreen = newValue;
-      SetWindowLong(impl->hwnd, GWL_STYLE, (LONG)puglWinGetWindowFlags(view));
-      SetWindowLong(
-        impl->hwnd, GWL_EXSTYLE, (LONG)puglWinGetWindowExFlags(view));
+      updateWindowStyle(view);
       if (newValue) {
         GetWindowPlacement(impl->hwnd, &impl->oldPlacement);
         ShowWindow(impl->hwnd, SW_SHOWMAXIMIZED);
@@ -1130,22 +1252,11 @@ puglSetViewStyle(PuglView* const view, const PuglViewStyleFlags flags)
         impl->oldPlacement.showCmd = SW_RESTORE;
         SetWindowPlacement(impl->hwnd, &impl->oldPlacement);
       }
-      break;
-
-    case PUGL_VIEW_STYLE_ABOVE:
-    case PUGL_VIEW_STYLE_BELOW:
-      break;
-
-    case PUGL_VIEW_STYLE_DEMANDING: {
+    } else if (mask == PUGL_VIEW_STYLE_DEMANDING) {
       FLASHWINFO info = {
         sizeof(FLASHWINFO), impl->hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 1, 0};
 
       FlashWindowEx(&info);
-      break;
-    }
-
-    case PUGL_VIEW_STYLE_RESIZING:
-      break;
     }
   }
 
@@ -1167,12 +1278,26 @@ puglApplySizeHint(PuglView* const    PUGL_UNUSED(view),
   return PUGL_SUCCESS;
 }
 
+int
+puglFetchViewHint(const PuglView* PUGL_UNUSED(view),
+                  PuglViewHint    PUGL_UNUSED(hint))
+{
+  return PUGL_DONT_CARE;
+}
+
+PuglStatus
+puglReconfigure(PuglView* const view)
+{
+  updateWindowStyle(view);
+  return PUGL_SUCCESS;
+}
+
 PuglStatus
 puglStartTimer(PuglView* view, uintptr_t id, double timeout)
 {
-  const UINT msec = (UINT)floor(timeout * 1000.0);
+  const double msec = floor(timeout * 1000.0);
 
-  SetTimer(view->impl->hwnd, PUGL_USER_TIMER_MIN + id, msec, NULL);
+  SetTimer(view->impl->hwnd, PUGL_USER_TIMER_MIN + id, (UINT)msec, NULL);
   return PUGL_SUCCESS;
 }
 
@@ -1252,19 +1377,12 @@ puglDispatchWinEvents(PuglWorld* world)
 }
 
 PuglStatus
-puglUpdate(PuglWorld* world, double timeout)
+puglUpdateWorld(PuglWorld* world, const double timeout)
 {
   static const double minWaitSeconds = 0.002;
 
-  const double         startTime  = puglGetTime(world);
-  const PuglWorldState startState = world->state;
-  PuglStatus           st         = PUGL_SUCCESS;
-
-  if (startState == PUGL_WORLD_IDLE) {
-    world->state = PUGL_WORLD_UPDATING;
-  } else if (startState != PUGL_WORLD_RECURSING) {
-    return PUGL_BAD_CALL;
-  }
+  const double startTime = puglGetTime(world);
+  PuglStatus   st        = PUGL_SUCCESS;
 
   if (timeout < 0.0) {
     WaitMessage();
@@ -1285,19 +1403,22 @@ puglUpdate(PuglWorld* world, double timeout)
   for (size_t i = 0; i < world->numViews; ++i) {
     if (puglGetVisible(world->views[i])) {
       puglDispatchSimpleEvent(world->views[i], PUGL_UPDATE);
+      if (world->views[i]->hints[PUGL_CONTINUOUS]) {
+        InvalidateRect(world->views[i]->impl->hwnd, NULL, false);
+      }
     }
 
     UpdateWindow(world->views[i]->impl->hwnd);
   }
 
-  world->state = startState;
   return st;
 }
 
 LRESULT CALLBACK
 wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
-  PuglView* view = (PuglView*)GetWindowLongPtr(hwnd, GWLP_USERDATA);
+  const LONG_PTR  userData = GetWindowLongPtr(hwnd, GWLP_USERDATA);
+  PuglView* const view     = (PuglView*)userData;
 
   switch (message) {
   case WM_CREATE:
@@ -1311,9 +1432,9 @@ wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
   default:
     if (view && hwnd == view->impl->hwnd) {
       return handleMessage(view, message, wParam, lParam);
-    } else {
-      return DefWindowProc(hwnd, message, wParam, lParam);
     }
+
+    return DefWindowProc(hwnd, message, wParam, lParam);
   }
 }
 
@@ -1341,20 +1462,14 @@ puglObscureRegion(PuglView* const view,
                   const unsigned  width,
                   const unsigned  height)
 {
-  if (view->world->state == PUGL_WORLD_EXPOSING) {
-    return PUGL_BAD_CALL;
+  PuglStatus st = puglPreObscureRegion(view, x, y, width, height);
+  if (st) {
+    return st;
   }
 
-  if (!puglIsValidPosition(x, y) || !puglIsValidSize(width, height)) {
-    return PUGL_BAD_PARAMETER;
-  }
-
-  const int      cx = MAX(0, x);
-  const int      cy = MAX(0, y);
-  const unsigned cw = MIN(view->lastConfigure.width, width);
-  const unsigned ch = MIN(view->lastConfigure.height, height);
-
-  const RECT r = {cx, cy, cx + (long)cw, cy + (long)ch};
+  const unsigned rw = MIN(view->lastConfigure.width, width);
+  const unsigned rh = MIN(view->lastConfigure.height, height);
+  const RECT     r  = {x, y, x + (long)rw, y + (long)rh};
   return puglWinStatus(InvalidateRect(view->impl->hwnd, &r, false));
 }
 
@@ -1370,11 +1485,8 @@ puglApplyViewString(PuglView* const      view,
                     const char* const    value)
 {
   PuglStatus st = PUGL_SUCCESS;
-  if (!view->impl->hwnd) {
-    return st;
-  }
 
-  if (key == PUGL_WINDOW_TITLE) {
+  if (key == PUGL_WINDOW_TITLE && view->impl->hwnd) {
     ArgStringChar* const titleArg = puglArgStringNew(value);
     st = puglWinStatus(SetWindowText(view->impl->hwnd, titleArg));
     puglArgStringFree(titleArg);
@@ -1401,8 +1513,9 @@ adjustedWindowRect(PuglView* const view,
 double
 puglGetScaleFactor(const PuglView* const view)
 {
-  return view->impl->scaleFactor > 0.0 ? view->impl->scaleFactor
-                                       : puglWinGetViewScaleFactor(view);
+  return view->impl->scaleFactor > 0.0
+           ? view->impl->scaleFactor
+           : puglWinGetScaleFactor(view->impl->monitor);
 }
 
 PuglStatus
@@ -1473,8 +1586,6 @@ puglGetNumClipboardTypes(const PuglView* const view,
     return IsClipboardFormatAvailable(CF_UNICODETEXT) ? 1U : 0U;
   case PUGL_CLIPBOARD_DRAG:
     return view->impl->droppedUrisLen ? 1U : 0U;
-  default:
-    break;
   }
 
   return 0U;
@@ -1490,8 +1601,6 @@ puglGetClipboardType(const PuglView* const view,
     return IsClipboardFormatAvailable(CF_UNICODETEXT) ? "text/plain" : NULL;
   case PUGL_CLIPBOARD_DRAG:
     return (view->impl->droppedUrisLen && !typeIndex) ? "text/uri-list" : NULL;
-  default:
-    break;
   }
 
   return NULL;
@@ -1788,7 +1897,7 @@ puglWinCreateWindow(PuglView* const   view,
   // Calculate initial window rectangle
   const unsigned  winFlags   = puglWinGetWindowFlags(view);
   const unsigned  winExFlags = puglWinGetWindowExFlags(view);
-  const PuglArea  size       = puglGetInitialSize(view);
+  const PuglArea  size       = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
   const PuglPoint pos        = puglGetInitialPosition(view, size);
   RECT            wr         = {(long)pos.x,
                                 (long)pos.y,
@@ -1836,7 +1945,7 @@ puglWinCreateWindow(PuglView* const   view,
 }
 
 PuglStatus
-puglWinConfigure(PuglView* view)
+puglWinAttach(PuglView* view)
 {
   PuglInternals* const impl = view->impl;
   PuglStatus           st   = PUGL_SUCCESS;
@@ -1858,8 +1967,19 @@ puglWinConfigure(PuglView* view)
   return st;
 }
 
+void
+puglWinDetach(PuglView* view)
+{
+  PuglInternals* const impl = view->impl;
+
+  ReleaseDC(impl->hwnd, impl->hdc);
+  DestroyWindow(impl->hwnd);
+  impl->hwnd = NULL;
+  impl->hdc  = NULL;
+}
+
 PuglStatus
-puglWinEnter(PuglView* view, const PuglExposeEvent* expose)
+puglWinEnter(PuglView* view, const bool expose)
 {
   if (expose) {
     return puglWinStatus(!!BeginPaint(view->impl->hwnd, &view->impl->paint));
@@ -1869,7 +1989,7 @@ puglWinEnter(PuglView* view, const PuglExposeEvent* expose)
 }
 
 PuglStatus
-puglWinLeave(PuglView* view, const PuglExposeEvent* expose)
+puglWinLeave(PuglView* view, const bool expose)
 {
   if (expose) {
     EndPaint(view->impl->hwnd, &view->impl->paint);
@@ -1877,3 +1997,5 @@ puglWinLeave(PuglView* view, const PuglExposeEvent* expose)
 
   return PUGL_SUCCESS;
 }
+
+// NOLINTEND(misc-misplaced-const,performance-no-int-to-ptr)

@@ -3,6 +3,10 @@
 // Copyright 2011-2012 Ben Loftis, Harrison Consoles
 // SPDX-License-Identifier: ISC
 
+/* Note that most multi-display X11 setups don't actually use multiple
+   "screens", there is a single virtual root that covers everything.  This
+   implementation always uses the default X11 "screen". */
+
 #include "x11.h"
 
 #include "attributes.h"
@@ -16,10 +20,12 @@
 #include <X11/X.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xregion.h>
 #include <X11/Xresource.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <sys/time.h> // IWYU pragma: keep
+#include <sys/types.h>
 
 #ifndef USE_XRANDR
 #  if __has_include(<X11/extensions/Xrandr.h>)
@@ -47,6 +53,7 @@
 
 #if USE_XRANDR
 #  include <X11/extensions/Xrandr.h>
+#  include <X11/extensions/randr.h>
 #endif
 
 #if USE_XSYNC
@@ -87,16 +94,16 @@ enum WmClientStateMessageAction {
 
 #if USE_XCURSOR
 static const char* const cursorNames[PUGL_NUM_CURSORS] = {
-  "default",           // ARROW
-  "text",              // CARET
-  "crosshair",         // CROSSHAIR
-  "pointer",           // HAND
-  "not-allowed",       // NO
-  "sb_h_double_arrow", // LEFT_RIGHT
-  "sb_v_double_arrow", // UP_DOWN
-  "size_fdiag",        // UP_LEFT_DOWN_RIGHT
-  "size_bdiag",        // UP_RIGHT_DOWN_LEFT
-  "all-scroll",        // ALL_SCROLL
+  "default",             // ARROW
+  "text",                // CARET
+  "crosshair",           // CROSSHAIR
+  "pointer",             // HAND
+  "not-allowed",         // NO
+  "sb_h_double_arrow",   // LEFT_RIGHT
+  "sb_v_double_arrow",   // UP_DOWN
+  "bottom_right_corner", // UP_LEFT_DOWN_RIGHT
+  "bottom_left_corner",  // UP_RIGHT_DOWN_LEFT
+  "fleur",               // ALL_SCROLL
 };
 #endif
 
@@ -131,7 +138,7 @@ initXSync(PuglWorldInternals* const impl)
     for (int n = 0; n < numCounters; ++n) {
       if (!strcmp(counters[n].name, "SERVERTIME")) {
         impl->serverTimeCounter = counters[n].counter;
-        impl->syncSupported     = true;
+        impl->hasSync           = true;
         break;
       }
     }
@@ -155,13 +162,12 @@ puglX11GetDisplayScaleFactor(Display* const display)
     if (db) {
       XrmValue value = {0U, NULL};
       char*    type  = NULL;
-      if (XrmGetResource(db, "Xft.dpi", "Xft.Dpi", &type, &value)) {
-        if (!type || !strcmp(type, "String")) {
-          char*        end    = NULL;
-          const double xftDpi = strtod(value.addr, &end);
-          if (xftDpi > 0.0 && xftDpi < HUGE_VAL) {
-            dpi = xftDpi;
-          }
+      if (XrmGetResource(db, "Xft.dpi", "Xft.Dpi", &type, &value) &&
+          (!type || !strcmp(type, "String"))) {
+        char*        end    = NULL;
+        const double xftDpi = strtod(value.addr, &end);
+        if (xftDpi > 0.0 && xftDpi < HUGE_VAL) {
+          dpi = xftDpi;
         }
       }
 
@@ -172,23 +178,66 @@ puglX11GetDisplayScaleFactor(Display* const display)
   return dpi / 96.0;
 }
 
-PuglWorldInternals*
-puglInitWorldInternals(const PuglWorldType type, const PuglWorldFlags flags)
+static Window
+puglX11GetActiveWindow(PuglWorld* const world)
 {
-  if (type == PUGL_PROGRAM && (flags & PUGL_WORLD_THREADS)) {
+  Display* const display    = world->impl->display;
+  Atom           type       = 0U;
+  int            format     = 0;
+  unsigned long  numItems   = 0U;
+  unsigned long  bytesAfter = 0U;
+  Window*        data       = NULL;
+  if (!XGetWindowProperty(display,
+                          RootWindow(display, DefaultScreen(display)),
+                          world->impl->atoms.NET_ACTIVE_WINDOW,
+                          0,
+                          1,
+                          False,
+                          XA_WINDOW,
+                          &type,
+                          &format,
+                          &numItems,
+                          &bytesAfter,
+                          (unsigned char**)&data) &&
+      type == XA_WINDOW && format == 32 && numItems == 1) {
+    return *data;
+  }
+
+  return 0;
+}
+
+PuglWorldInternals*
+puglAllocWorldInternals(void)
+{
+  return (PuglWorldInternals*)calloc(1, sizeof(PuglWorldInternals));
+}
+
+PuglStatus
+puglInitWorldInternals(PuglWorld* const world, const PuglWorldFlags flags)
+{
+  PuglWorldInternals* const impl = world->impl;
+
+  if (world->type == PUGL_PROGRAM && (flags & PUGL_WORLD_THREADS)) {
     XInitThreads();
   }
 
-  Display* display = XOpenDisplay(NULL);
+  Display* const display = XOpenDisplay(NULL);
   if (!display) {
-    return NULL;
+    return PUGL_CONNECT_FAILED;
   }
-
-  PuglWorldInternals* impl =
-    (PuglWorldInternals*)calloc(1, sizeof(PuglWorldInternals));
 
   impl->display     = display;
   impl->scaleFactor = puglX11GetDisplayScaleFactor(display);
+
+  const Window root = RootWindow(display, DefaultScreen(display));
+  XSelectInput(display, root, StructureNotifyMask | PropertyChangeMask);
+
+#if USE_XRANDR
+  int ignore = 0;
+  if ((impl->hasRr = XRRQueryExtension(display, &impl->rrEventBase, &ignore))) {
+    XRRSelectInput(display, root, RRScreenChangeNotifyMask);
+  }
+#endif
 
   // Intern the various atoms we'll need
 
@@ -198,6 +247,8 @@ puglInitWorldInternals(const PuglWorldType type, const PuglWorldFlags flags)
   impl->atoms.WM_PROTOCOLS      = XInternAtom(display, "WM_PROTOCOLS", 0);
   impl->atoms.WM_DELETE_WINDOW  = XInternAtom(display, "WM_DELETE_WINDOW", 0);
   impl->atoms.PUGL_CLIENT_MSG   = XInternAtom(display, "_PUGL_CLIENT_MSG", 0);
+  impl->atoms.PUGL_WAKEUP_MSG   = XInternAtom(display, "_PUGL_WAKEUP_MSG", 0);
+  impl->atoms.NET_ACTIVE_WINDOW = XInternAtom(display, "_NET_ACTIVE_WINDOW", 0);
   impl->atoms.NET_CLOSE_WINDOW  = XInternAtom(display, "_NET_CLOSE_WINDOW", 0);
   impl->atoms.NET_FRAME_EXTENTS = XInternAtom(display, "_NET_FRAME_EXTENTS", 0);
   impl->atoms.NET_WM_NAME       = XInternAtom(display, "_NET_WM_NAME", 0);
@@ -244,6 +295,7 @@ puglInitWorldInternals(const PuglWorldType type, const PuglWorldFlags flags)
   impl->atoms.XdndSelection     = XInternAtom(display, "XdndSelection", 0);
   impl->atoms.XdndStatus        = XInternAtom(display, "XdndStatus", 0);
   impl->atoms.XdndTypeList      = XInternAtom(display, "XdndTypeList", 0);
+  impl->atoms.text_plain        = XInternAtom(display, "text/plain", 0);
   impl->atoms.text_uri_list     = XInternAtom(display, "text/uri-list", 0);
 
   // Open input method
@@ -253,17 +305,29 @@ puglInitWorldInternals(const PuglWorldType type, const PuglWorldFlags flags)
     impl->xim = XOpenIM(display, NULL, NULL, NULL);
   }
 
+  impl->activeWindow = puglX11GetActiveWindow(world);
   XrmInitialize();
   initXSync(impl);
   XFlush(display);
 
-  return impl;
+  return PUGL_SUCCESS;
 }
 
-void*
+PuglNativeWorld
 puglGetNativeWorld(PuglWorld* const world)
 {
   return world->impl->display;
+}
+
+double
+puglGetWorldScaleFactor(const PuglWorld* const world,
+                        const PuglNativeView   parent,
+                        const PuglPoint        position)
+{
+  (void)parent;
+  (void)position;
+
+  return world->impl->scaleFactor;
 }
 
 PuglInternals*
@@ -271,6 +335,7 @@ puglInitViewInternals(PuglWorld* const world)
 {
   PuglInternals* impl = (PuglInternals*)calloc(1, sizeof(PuglInternals));
 
+  impl->damage              = XCreateRegion();
   impl->clipboard.clipboard = PUGL_CLIPBOARD_GENERAL;
   impl->clipboard.selection = world->impl->atoms.CLIPBOARD;
   impl->clipboard.property  = XA_PRIMARY;
@@ -291,24 +356,27 @@ styleFlagToAtom(PuglWorld* const world, const PuglViewStyleFlag flag)
   const PuglX11Atoms* const atoms = &world->impl->atoms;
 
   switch (flag) {
+  case PUGL_VIEW_STYLE_MAPPED:
+    break;
   case PUGL_VIEW_STYLE_MODAL:
     return atoms->NET_WM_STATE_MODAL;
-  case PUGL_VIEW_STYLE_TALL:
-    return atoms->NET_WM_STATE_MAXIMIZED_VERT;
-  case PUGL_VIEW_STYLE_WIDE:
-    return atoms->NET_WM_STATE_MAXIMIZED_HORZ;
-  case PUGL_VIEW_STYLE_HIDDEN:
-    return atoms->NET_WM_STATE_HIDDEN;
-  case PUGL_VIEW_STYLE_FULLSCREEN:
-    return atoms->NET_WM_STATE_FULLSCREEN;
   case PUGL_VIEW_STYLE_ABOVE:
     return atoms->NET_WM_STATE_ABOVE;
   case PUGL_VIEW_STYLE_BELOW:
     return atoms->NET_WM_STATE_BELOW;
+  case PUGL_VIEW_STYLE_HIDDEN:
+    return atoms->NET_WM_STATE_HIDDEN;
+  case PUGL_VIEW_STYLE_TALL:
+    return atoms->NET_WM_STATE_MAXIMIZED_VERT;
+  case PUGL_VIEW_STYLE_WIDE:
+    return atoms->NET_WM_STATE_MAXIMIZED_HORZ;
+  case PUGL_VIEW_STYLE_FULLSCREEN:
+    return atoms->NET_WM_STATE_FULLSCREEN;
+  case PUGL_VIEW_STYLE_RESIZING:
+    break;
   case PUGL_VIEW_STYLE_DEMANDING:
     return atoms->NET_WM_STATE_DEMANDS_ATTENTION;
-  case PUGL_VIEW_STYLE_RESIZING:
-  case PUGL_VIEW_STYLE_MAPPED:
+  case PUGL_VIEW_STYLE_ACTIVE:
     break;
   }
 
@@ -332,6 +400,30 @@ viewTypeToAtom(PuglWorld* const world, const PuglViewType type)
   return 0;
 }
 
+static XEvent
+makeClientMessage(const PuglView* const view,
+                  const Atom            messageType,
+                  const long            l0,
+                  const long            l1,
+                  const long            l2,
+                  const long            l3,
+                  const long            l4)
+{
+  XEvent event               = {ClientMessage};
+  event.xclient.serial       = 0;
+  event.xclient.send_event   = False;
+  event.xclient.display      = view->world->impl->display;
+  event.xclient.window       = view->impl->win;
+  event.xclient.message_type = messageType;
+  event.xclient.format       = 32; // Data is 32-bit longs
+  event.xclient.data.l[0]    = l0;
+  event.xclient.data.l[1]    = l1;
+  event.xclient.data.l[2]    = l2;
+  event.xclient.data.l[3]    = l3;
+  event.xclient.data.l[4]    = l4;
+  return event;
+}
+
 PuglStatus
 puglSetViewStyle(PuglView* const view, const PuglViewStyleFlags flags)
 {
@@ -353,16 +445,14 @@ puglSetViewStyle(PuglView* const view, const PuglViewStyleFlags flags)
       // KDE annoyingly doesn't support clients setting the hidden hint
       XIconifyWindow(display, impl->win, impl->screen);
     } else {
-      XEvent event               = {ClientMessage};
-      event.xclient.window       = impl->win;
-      event.xclient.format       = 32;
-      event.xclient.message_type = atoms->NET_WM_STATE;
-      event.xclient.data.l[0]    = newValue ? WM_STATE_ADD : WM_STATE_REMOVE;
-      event.xclient.data.l[1]    = (long)stateAtom;
-      event.xclient.data.l[2]    = 0;
-      event.xclient.data.l[3]    = 1;
-      event.xclient.data.l[4]    = 0;
-
+      XEvent event =
+        makeClientMessage(view,
+                          atoms->NET_WM_STATE,
+                          newValue ? WM_STATE_ADD : WM_STATE_REMOVE,
+                          (long)stateAtom,
+                          0,
+                          1,
+                          0);
       if (!XSendEvent(display,
                       RootWindow(display, impl->screen),
                       False,
@@ -377,8 +467,10 @@ puglSetViewStyle(PuglView* const view, const PuglViewStyleFlags flags)
 }
 
 static PuglStatus
-pollX11Socket(PuglWorld* const world, const double timeout)
+pollX11Socket(PuglWorld* const world, const PuglNanoseconds timeoutNs)
 {
+  static const PuglNanoseconds nano = 1000000000L;
+
   if (XPending(world->impl->display) > 0) {
     return PUGL_SUCCESS;
   }
@@ -390,13 +482,16 @@ pollX11Socket(PuglWorld* const world, const double timeout)
   FD_ZERO(&fds); // NOLINT
   FD_SET(fd, &fds);
 
-  if (timeout < 0.0) {
+  // Flush any pending requests to the server before sleeping
+  XFlush(world->impl->display);
+
+  if (timeoutNs < 0) {
     ret = select(nfds, &fds, NULL, NULL, NULL);
   } else {
-    const long     sec  = (long)timeout;
-    const long     usec = (long)((timeout - (double)sec) * 1e6);
-    struct timeval tv   = {sec, usec};
-    ret                 = select(nfds, &fds, NULL, NULL, &tv);
+    const long        sec  = (long)(timeoutNs / nano);
+    const suseconds_t usec = (suseconds_t)((timeoutNs - (sec * nano)) / 1000L);
+    struct timeval    tv   = {sec, usec};
+    ret                    = select(nfds, &fds, NULL, NULL, &tv);
   }
 
   return ret < 0 ? PUGL_UNKNOWN_ERROR : PUGL_SUCCESS;
@@ -425,10 +520,7 @@ puglUpdateSizeHints(PuglView* const view)
   XSizeHints sizeHints = PUGL_INIT_STRUCT;
 
   if (!view->hints[PUGL_RESIZABLE]) {
-    PuglArea size = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
-    if (!puglIsValidSize(size.width, size.height)) {
-      size = puglGetSizeHint(view, PUGL_DEFAULT_SIZE);
-    }
+    const PuglArea size = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
 
     sizeHints.flags       = PBaseSize | PMinSize | PMaxSize;
     sizeHints.base_width  = size.width;
@@ -485,10 +577,59 @@ puglUpdateSizeHints(PuglView* const view)
 }
 
 PuglStatus
-puglApplySizeHint(PuglView* const view, const PuglSizeHint PUGL_UNUSED(hint))
+puglApplySizeHint(PuglView* const    PUGL_UNUSED(view),
+                  const PuglSizeHint PUGL_UNUSED(hint))
 {
   // No fine-grained updates, hints are always recalculated together
-  return puglUpdateSizeHints(view);
+  return PUGL_SUCCESS;
+}
+
+int
+puglFetchViewHint(const PuglView* const view, const PuglViewHint hint)
+{
+#if USE_XRANDR
+  if (hint == PUGL_REFRESH_RATE && view->world->impl->hasRr) {
+    if (view->impl->win && !view->impl->fetchedRate) {
+      // Lazily get the rate because XRRGetScreenInfo is a server round trip
+      // (and an even more serious delay with some drivers)
+      Display* const                display = view->world->impl->display;
+      const Window                  win     = view->impl->win;
+      XRRScreenConfiguration* const conf    = XRRGetScreenInfo(display, win);
+      const short                   rate    = XRRConfigCurrentRate(conf);
+      XRRFreeScreenConfigInfo(conf);
+      view->impl->fetchedRate = rate ? rate : PUGL_DONT_CARE;
+    }
+
+    return view->impl->fetchedRate;
+  }
+#endif
+
+  (void)view;
+  (void)hint;
+  return PUGL_DONT_CARE;
+}
+
+PuglStatus
+puglReconfigure(PuglView* const view)
+{
+  PuglStatus      st   = PUGL_SUCCESS;
+  const PuglArea  size = view->sizeHints[PUGL_CURRENT_SIZE];
+  const PuglPoint pos  = view->positionHints[PUGL_CURRENT_POSITION];
+
+  puglUpdateSizeHints(view);
+
+  if (puglIsValidSize(size.width, size.height) &&
+      (size.width != view->lastConfigure.width ||
+       size.height != view->lastConfigure.height)) {
+    st = puglSetWindowSize(view, size.width, size.height);
+  }
+
+  if (!st && puglIsValidPosition(pos.x, pos.y) &&
+      (pos.x != view->lastConfigure.x || pos.y != view->lastConfigure.y)) {
+    st = puglSetWindowPosition(view, pos.x, pos.y);
+  }
+
+  return st;
 }
 
 #if USE_XCURSOR
@@ -588,10 +729,10 @@ puglRealize(PuglView* const view)
   puglEnsureHint(view, PUGL_RESIZABLE, PUGL_TRUE);
   puglEnsureHint(view, PUGL_VIEW_TYPE, PUGL_VIEW_TYPE_NORMAL);
 
-  // Configure the backend to get the visual info
+  // Attach the backend to get the visual info
   impl->screen = screen;
-  if ((st = view->backend->configure(view)) || !impl->vi) {
-    view->backend->destroy(view);
+  if ((st = view->backend->attach(view)) || !impl->vi) {
+    view->backend->detach(view);
     return st ? st : PUGL_BACKEND_FAILED;
   }
 
@@ -613,7 +754,7 @@ puglRealize(PuglView* const view)
   attr.event_mask |= VisibilityChangeMask;
 
   // Calculate the initial window frame
-  const PuglArea  initialSize = puglGetInitialSize(view);
+  const PuglArea  initialSize = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
   const PuglPoint initialPos  = puglGetInitialPosition(view, initialSize);
 
   // Create the window
@@ -650,14 +791,9 @@ puglRealize(PuglView* const view)
   }
 
 #if USE_XRANDR
-  int ignored = 0;
-  if (XRRQueryExtension(display, &ignored, &ignored)) {
-    // Set refresh rate hint to the real refresh rate
-    XRRScreenConfiguration* conf         = XRRGetScreenInfo(display, parent);
-    const short             current_rate = XRRConfigCurrentRate(conf);
-
-    view->hints[PUGL_REFRESH_RATE] = current_rate;
-    XRRFreeScreenConfigInfo(conf);
+  // Get/track display configuration changes via XRandR
+  if (world->impl->hasRr) {
+    XRRSelectInput(display, impl->win, RRScreenChangeNotifyMask);
   }
 #endif
 
@@ -750,6 +886,7 @@ puglUnrealize(PuglView* const view)
 
   if (view->backend) {
     view->backend->destroy(view);
+    view->backend->detach(view);
   }
 
   if (view->world->impl->display && impl->win) {
@@ -761,8 +898,22 @@ puglUnrealize(PuglView* const view)
   impl->vi = NULL;
 
   memset(&view->lastConfigure, 0, sizeof(PuglConfigureEvent));
-  memset(&view->impl->pendingExpose, 0, sizeof(PuglEvent));
+  EMPTY_REGION(view->impl->damage);
   return PUGL_SUCCESS;
+}
+
+static void
+setActiveWindow(PuglView* const view)
+{
+  const PuglX11Atoms* const atoms = &view->world->impl->atoms;
+  XEvent                    event =
+    makeClientMessage(view, atoms->NET_ACTIVE_WINDOW, 1, 0, 0, 0, 0);
+
+  XSendEvent(view->world->impl->display,
+             RootWindow(view->world->impl->display, view->impl->screen),
+             False,
+             SubstructureNotifyMask | SubstructureRedirectMask,
+             &event);
 }
 
 PuglStatus
@@ -779,6 +930,7 @@ puglShow(PuglView* const view, const PuglShowCommand command)
     case PUGL_SHOW_RAISE:
     case PUGL_SHOW_FORCE_RAISE:
       XMapRaised(view->world->impl->display, impl->win);
+      setActiveWindow(view);
       break;
     }
 
@@ -809,6 +961,7 @@ puglFreeViewInternals(PuglView* const view)
     free(view->impl->clipboard.data.data);
     free(view->impl->clipboard.formats);
     free(view->impl->clipboard.formatStrings);
+    XDestroyRegion(view->impl->damage);
     free(view->impl);
   }
 }
@@ -908,7 +1061,7 @@ translateKey(PuglView* const view, XEvent* const xevent, PuglEvent* const event)
     event->key.state = puglFilterMods(event->key.state, special);
     event->key.key   = special;
   } else if (ufound > 0) {
-    event->key.key = (PuglKey)puglDecodeUTF8((const uint8_t*)ustr);
+    event->key.key = puglDecodeUTF8((const uint8_t*)ustr);
   }
 
   if (xevent->type == KeyPress && !filter && (!special || ufound > 0) &&
@@ -943,11 +1096,11 @@ translateModifiers(const unsigned xstate)
 }
 
 static PuglStatus
-getAtomProperty(PuglView* const view,
-                const Window    window,
-                const Atom      property,
-                unsigned long*  numValues,
-                Atom**          values)
+getAtomProperty(const PuglView* const view,
+                const Window          window,
+                const Atom            property,
+                unsigned long*        numValues,
+                Atom**                values)
 {
   Atom          actualType   = 0;
   int           actualFormat = 0;
@@ -1014,12 +1167,32 @@ getX11ActionAtom(const PuglView* const view, const PuglDataAction action)
   return view->world->impl->atoms.XdndActionPrivate;
 }
 
+static void
+appendClipboardFormat(Display* const          display,
+                      PuglX11Clipboard* const board,
+                      const Atom              atom)
+{
+  char* const name = XGetAtomName(display, atom);
+  if (name && strchr(name, '/')) { // MIME type (hopefully)
+    const size_t nameLen    = strlen(name);
+    char* const  nameString = (char*)calloc(nameLen + 1, 1);
+    memcpy(nameString, name, nameLen + 1);
+
+    board->formats[board->numFormats]       = atom;
+    board->formatStrings[board->numFormats] = nameString;
+    ++board->numFormats;
+  }
+}
+
 static PuglStatus
 setClipboardFormats(PuglView* const         view,
                     PuglX11Clipboard* const board,
                     const unsigned long     numFormats,
                     const Atom* const       formats)
 {
+  Display* const            display = view->world->impl->display;
+  const PuglX11Atoms* const atoms   = &view->world->impl->atoms;
+
   // Clear current board formats
   for (unsigned long i = 0; i < board->numFormats; ++i) {
     free(board->formatStrings[i]);
@@ -1046,30 +1219,20 @@ setClipboardFormats(PuglView* const         view,
 
   board->formatStrings = newFormatStrings;
 
+  bool gotPlain = false;
   for (unsigned long i = 0; i < numFormats; ++i) {
     if (formats[i]) {
-      char* const name = XGetAtomName(view->world->impl->display, formats[i]);
-      const char* type = NULL;
-
-      if (strchr(name, '/')) { // MIME type (hopefully)
-        type = name;
-      } else if (!strcmp(name, "UTF8_STRING")) { // Plain text
-        type = "text/plain";
+      if (formats[i] == atoms->text_plain) {
+        gotPlain = true;
+      } else {
+        appendClipboardFormat(display, board, formats[i]);
       }
-
-      if (type) {
-        const size_t typeLen      = strlen(type);
-        char* const  formatString = (char*)calloc(typeLen + 1, 1);
-
-        memcpy(formatString, type, typeLen + 1);
-
-        board->formats[board->numFormats]       = formats[i];
-        board->formatStrings[board->numFormats] = formatString;
-        ++board->numFormats;
-      }
-
-      XFree(name);
     }
+  }
+
+  // Move text/plain last since xwayland puts encoded UTF-8 there
+  if (gotPlain) {
+    appendClipboardFormat(display, board, atoms->text_plain);
   }
 
   return PUGL_SUCCESS;
@@ -1088,6 +1251,7 @@ translateClientMessage(PuglView* const view, XClientMessageEvent message)
     if (protocol == atoms->WM_DELETE_WINDOW) {
       event.type = PUGL_CLOSE;
     } else if (protocol == atoms->NET_WM_PING) {
+      // Copy the message, change the window to the root, and send it back
       const Window root    = RootWindow(display, view->impl->screen);
       XEvent       reply   = {ClientMessage};
       reply.xclient        = message;
@@ -1139,7 +1303,7 @@ translateClientMessage(PuglView* const view, XClientMessageEvent message)
     // DnD Step 4: Target receives XdndPosition (drag moves in target window)
     const Time time   = (Time)message.data.l[3];
     const int  root_x = (uint16_t)((message.data.l[2] >> 16) & 0xFFFF);
-    const int  root_y = (uint16_t)((message.data.l[2]) & 0xFFFF);
+    const int  root_y = (uint16_t)(message.data.l[2] & 0xFFFF);
 
     // Translate root coordinates from message to window coordinates
     Window child = 0;
@@ -1155,16 +1319,9 @@ translateClientMessage(PuglView* const view, XClientMessageEvent message)
                           &child);
 
     // DnD Step 5: Target tells the source whether it will accept
-    XEvent reply               = {ClientMessage};
-    reply.xclient.display      = display;
-    reply.xclient.window       = impl->drag.source;
-    reply.xclient.message_type = atoms->XdndStatus;
-    reply.xclient.format       = 32;
-    reply.xclient.data.l[0]    = (long)impl->win; // Target window
-    reply.xclient.data.l[1]    = 0;               // Flags
-    reply.xclient.data.l[2]    = 0;               // Accepting rectangle X,Y
-    reply.xclient.data.l[3]    = 0;               // Accepting rectangle W,H
-
+    XEvent reply =
+      makeClientMessage(view, atoms->XdndStatus, (long)impl->win, 0, 0, 0, 0);
+    reply.xclient.window = impl->drag.source;
     if (view->impl->drag.acceptedFormat) {
       reply.xclient.data.l[1] = 1; // Set bit 0: target will accept drop
       reply.xclient.data.l[4] =
@@ -1193,6 +1350,11 @@ translateClientMessage(PuglView* const view, XClientMessageEvent message)
                         atoms->XdndSelection,
                         impl->win,
                         (Time)message.data.l[2]);
+    } else {
+      // Reject the drop
+      XEvent reply = makeClientMessage(
+        view, atoms->XdndFinished, (long)impl->win, 0, None, 0, 0);
+      XSendEvent(display, impl->drag.source, False, NoEventMask, &reply);
     }
   }
 
@@ -1200,7 +1362,7 @@ translateClientMessage(PuglView* const view, XClientMessageEvent message)
 }
 
 static PuglViewStyleFlags
-getCurrentViewStyleFlags(PuglView* const view)
+getCurrentViewStyleFlags(const PuglView* const view)
 {
   const PuglX11Atoms* const atoms = &view->world->impl->atoms;
 
@@ -1235,11 +1397,15 @@ getCurrentViewStyleFlags(PuglView* const view)
     state |= PUGL_VIEW_STYLE_MAPPED;
   }
 
+  if (view->impl->win == view->world->impl->activeWindow) {
+    state |= PUGL_VIEW_STYLE_ACTIVE;
+  }
+
   return state;
 }
 
 static PuglEvent
-getCurrentConfiguration(PuglView* const view)
+getCurrentConfiguration(const PuglView* const view)
 {
   Display* const display = view->world->impl->display;
 
@@ -1262,6 +1428,7 @@ getCurrentConfiguration(PuglView* const view)
   configureEvent.configure.y      = (PuglCoord)y;
   configureEvent.configure.width  = (PuglSpan)attrs.width;
   configureEvent.configure.height = (PuglSpan)attrs.height;
+  configureEvent.configure.scale  = view->world->impl->scaleFactor;
   configureEvent.configure.style  = getCurrentViewStyleFlags(view);
 
   return configureEvent;
@@ -1275,17 +1442,7 @@ translatePropertyNotify(PuglView* const view, XPropertyEvent message)
   PuglEvent                  event = {{PUGL_NOTHING, 0U}};
 
   if (message.atom == atoms->NET_WM_STATE) {
-    // Get all the current states set in the window hints
-    unsigned long numHints = 0;
-    Atom*         hints    = NULL;
-    if (getAtomProperty(view, impl->win, message.atom, &numHints, &hints)) {
-      return event;
-    }
-
-    // Make a configure event based on the current configuration to update
     event = getCurrentConfiguration(view);
-
-    XFree(hints);
   } else if (message.atom == atoms->NET_FRAME_EXTENTS) {
     Atom          actualType     = 0;
     int           actualFormat   = 0;
@@ -1346,9 +1503,12 @@ translateEvent(PuglView* const view, XEvent xevent)
     view->impl->win = None;
     break;
   case ConfigureNotify:
-    event                  = getCurrentConfiguration(view);
+    event.configure.type   = PUGL_CONFIGURE;
+    event.configure.flags  = 0U;
     event.configure.width  = (PuglSpan)xevent.xconfigure.width;
     event.configure.height = (PuglSpan)xevent.xconfigure.height;
+    event.configure.scale  = view->world->impl->scaleFactor;
+    event.configure.style  = getCurrentViewStyleFlags(view);
     if (view->parent) {
       // Use window position relative to parent
       event.configure.x = (PuglCoord)xevent.xconfigure.x;
@@ -1415,6 +1575,8 @@ translateEvent(PuglView* const view, XEvent xevent)
       case 7:
         event.scroll.dx        = 1.0;
         event.scroll.direction = PUGL_SCROLL_RIGHT;
+        break;
+      default:
         break;
       }
     } else if (xevent.xbutton.button < 4 || xevent.xbutton.button > 7) {
@@ -1538,7 +1700,7 @@ PuglStatus
 puglStartTimer(PuglView* const view, const uintptr_t id, const double timeout)
 {
 #if USE_XSYNC
-  if (view->world->impl->syncSupported) {
+  if (view->world->impl->hasSync) {
     XSyncValue value;
     XSyncIntToValue(&value, (int)(timeout * 1000.0));
 
@@ -1613,32 +1775,31 @@ puglStopTimer(PuglView* const view, const uintptr_t id)
 static PuglStatus
 eventToX(PuglView* const view, const PuglEvent* const event, XEvent* const out)
 {
+  PuglWorld* const world = view->world;
+
   memset(out, 0, sizeof(XEvent));
   out->xany.serial     = 0;
   out->xany.send_event = True;
-  out->xany.display    = view->world->impl->display;
+  out->xany.display    = world->impl->display;
   out->xany.window     = view->impl->win;
 
   if (event->type == PUGL_EXPOSE) {
-    const double x = event->expose.x;
-    const double y = event->expose.y;
-    const double w = event->expose.x + event->expose.width - x;
-    const double h = event->expose.y + event->expose.height - y;
-
     out->xexpose.type   = Expose;
-    out->xexpose.x      = (int)x;
-    out->xexpose.y      = (int)y;
-    out->xexpose.width  = (int)w;
-    out->xexpose.height = (int)h;
+    out->xexpose.x      = event->expose.x;
+    out->xexpose.y      = event->expose.y;
+    out->xexpose.width  = event->expose.width;
+    out->xexpose.height = event->expose.height;
     return PUGL_SUCCESS;
   }
 
   if (event->type == PUGL_CLIENT) {
-    out->xclient.type         = ClientMessage;
-    out->xclient.message_type = view->world->impl->atoms.PUGL_CLIENT_MSG;
-    out->xclient.format       = 32;
-    out->xclient.data.l[0]    = (long)event->client.data1;
-    out->xclient.data.l[1]    = (long)event->client.data2;
+    *out = makeClientMessage(view,
+                             world->impl->atoms.PUGL_CLIENT_MSG,
+                             (long)event->client.data1,
+                             (long)event->client.data2,
+                             0,
+                             0,
+                             0);
     return PUGL_SUCCESS;
   }
 
@@ -1649,23 +1810,18 @@ PuglStatus
 puglSendEvent(PuglView* const view, const PuglEvent* const event)
 {
   PuglInternals* const impl    = view->impl;
-  Display* const       display = view->world->impl->display;
+  PuglWorld* const     world   = view->world;
+  Display* const       display = world->impl->display;
   XEvent               xev     = PUGL_INIT_STRUCT;
-  if (!impl->win || view->world->state == PUGL_WORLD_EXPOSING) {
+  if (!impl->win || world->state == PUGL_WORLD_EXPOSING) {
     return PUGL_FAILURE;
   }
 
   if (event->type == PUGL_CLOSE) {
-    xev.xclient.type         = ClientMessage;
-    xev.xclient.serial       = 0;
-    xev.xclient.send_event   = True;
-    xev.xclient.display      = display;
-    xev.xclient.window       = impl->win;
-    xev.xclient.message_type = view->world->impl->atoms.NET_CLOSE_WINDOW;
-    xev.xclient.format       = 32;
-    xev.xclient.data.l[0]    = CurrentTime;
-    xev.xclient.data.l[1]    = 1;
+    xev = makeClientMessage(
+      view, world->impl->atoms.NET_CLOSE_WINDOW, CurrentTime, 1, 0, 0, 0);
 
+    xev.xclient.send_event = True;
     return puglX11Status(
       XSendEvent(display,
                  RootWindow(display, impl->screen),
@@ -1679,28 +1835,6 @@ puglSendEvent(PuglView* const view, const PuglEvent* const event)
   }
 
   return PUGL_UNSUPPORTED;
-}
-
-static void
-mergeExposeEvents(PuglExposeEvent* const dst, const PuglExposeEvent* const src)
-{
-  if (!dst->type) {
-    if (src->width && src->height) {
-      *dst = *src;
-    }
-  } else {
-    const int dst_r = dst->x + dst->width;
-    const int src_r = src->x + src->width;
-    const int max_x = MAX(dst_r, src_r);
-    const int dst_b = dst->y + dst->height;
-    const int src_b = src->y + src->height;
-    const int max_y = MAX(dst_b, src_b);
-
-    dst->x      = (PuglCoord)MIN(dst->x, src->x);
-    dst->y      = (PuglCoord)MIN(dst->y, src->y);
-    dst->width  = (PuglSpan)(max_x - dst->x);
-    dst->height = (PuglSpan)(max_y - dst->y);
-  }
 }
 
 static PuglStatus
@@ -1765,7 +1899,7 @@ handleSelectionNotify(const PuglWorld* const       world,
   PuglInternals* const impl      = view->impl;
   Display* const       display   = view->world->impl->display;
   PuglEvent            puglEvent = {{PUGL_NOTHING, 0U}};
-  if (event->target == atoms->TARGETS) {
+  if (event->target == atoms->TARGETS && event->property) {
     // Notification of available datatypes
     unsigned long numFormats = 0;
     Atom*         formats    = NULL;
@@ -1805,37 +1939,35 @@ handleSelectionNotify(const PuglWorld* const       world,
       puglEvent.data = data;
     }
 
-  } else if (event->selection == atoms->XdndSelection) {
-    if (event->property == atoms->XdndSelection &&
-        !retrieveSelection(world,
-                           view,
-                           event->property,
-                           impl->drag.acceptedFormat,
-                           &board->data)) {
-      board->source = impl->drag.source;
+  } else if (event->selection == atoms->XdndSelection &&
+             event->property == atoms->XdndSelection &&
+             !retrieveSelection(world,
+                                view,
+                                event->property,
+                                impl->drag.acceptedFormat,
+                                &board->data)) {
+    board->source = impl->drag.source;
 
-      // Notify the drag source that the operation is finished
-      XEvent reply               = {ClientMessage};
-      reply.xclient.window       = impl->win;
-      reply.xclient.message_type = atoms->XdndFinished;
-      reply.xclient.format       = 32;
-      reply.xclient.data.l[0]    = (long)impl->win; // Target
-      reply.xclient.data.l[1]    = 1;               // Accepted (TODO)
-      reply.xclient.data.l[2]    = None;            // Action (TODO)
+    // Notify the drag source that the operation is finished
+    XEvent reply = makeClientMessage(view,
+                                     atoms->XdndFinished,
+                                     (long)impl->win,
+                                     1,
+                                     impl->drag.acceptedAction,
+                                     0,
+                                     0);
+    XSendEvent(display, impl->drag.source, False, NoEventMask, &reply);
 
-      XSendEvent(display, impl->drag.source, False, NoEventMask, &reply);
+    // Send a data event to the application so it can retrieve the data
+    const PuglDataEvent data = {PUGL_DATA,
+                                0U,
+                                (double)event->time / 1e3,
+                                0.0,
+                                0.0,
+                                board->clipboard,
+                                board->acceptedFormatIndex};
 
-      // Send a data event to the application so it can retrieve the data
-      const PuglDataEvent data = {PUGL_DATA,
-                                  0U,
-                                  (double)event->time / 1e3,
-                                  0.0,
-                                  0.0,
-                                  board->clipboard,
-                                  board->acceptedFormatIndex};
-
-      puglEvent.data = data;
-    }
+    puglEvent.data = data;
   }
 
   return puglDispatchEvent(view, &puglEvent);
@@ -1894,8 +2026,7 @@ handleSelectionRequest(const PuglWorld* const              world,
 PUGL_WARN_UNUSED_RESULT static PuglStatus
 flushExposures(PuglWorld* const world)
 {
-  PuglStatus st0 = PUGL_SUCCESS;
-  PuglStatus st1 = PUGL_SUCCESS;
+  PuglStatus st = PUGL_SUCCESS;
 
   // Send update events so the application can trigger redraws
   for (size_t i = 0; i < world->numViews; ++i) {
@@ -1905,22 +2036,68 @@ flushExposures(PuglWorld* const world)
   }
 
   // Expose any dirty views
-  world->state = PUGL_WORLD_EXPOSING;
+  const PuglWorldState oldState = world->state;
+  world->state                  = PUGL_WORLD_EXPOSING;
   for (size_t i = 0; i < world->numViews; ++i) {
     PuglView* const view = world->views[i];
 
     if (puglGetVisible(view)) {
-      const PuglEvent expose = view->impl->pendingExpose;
-      if (expose.type && !(st0 = view->backend->enter(view, &expose.expose))) {
-        st0 = view->eventFunc(view, &expose);
-        st1 = view->backend->leave(view, &expose.expose);
-        view->impl->pendingExpose.type = PUGL_NOTHING;
+      if (view->hints[PUGL_CONTINUOUS]) {
+        XRectangle rect = {
+          0, 0, view->lastConfigure.width, view->lastConfigure.height};
+        XUnionRectWithRegion(&rect, view->impl->damage, view->impl->damage);
+      }
+
+      if (!XEmptyRegion(view->impl->damage) &&
+          !(st = puglDispatchSimpleEvent(view, PUGL_BLANK))) {
+        // Dispatch every damaged rectangle
+        for (long r = 0L; r < view->impl->damage->numRects; ++r) {
+          const BOX       box   = view->impl->damage->rects[r];
+          const PuglEvent event = {.damage = {PUGL_DAMAGE,
+                                              0U,
+                                              box.x1,
+                                              box.y1,
+                                              (PuglSpan)(box.x2 - box.x1),
+                                              (PuglSpan)(box.y2 - box.y1)}};
+
+          puglDispatchEvent(view, &event);
+        }
+
+        // Dispatch expose for the bounding box of all damage
+        XRectangle box = {0, 0, 0U, 0U};
+        XClipBox(view->impl->damage, &box);
+        const PuglEvent event = {
+          .expose = {PUGL_EXPOSE, 0U, box.x, box.y, box.width, box.height}};
+
+        puglDispatchEvent(view, &event);
+        st = puglDispatchSimpleEvent(view, PUGL_FLUSH);
+        EMPTY_REGION(view->impl->damage);
       }
     }
   }
 
-  return st0 ? st0 : st1;
+  world->state = oldState;
+  return st;
 }
+
+#if USE_XRANDR
+static PuglEvent
+handleRandrEvent(PuglView* const view, XEvent xevent)
+{
+  PuglWorld* const world = view->world;
+
+  const int base = world->impl->rrEventBase;
+  if ((xevent.type >= base && xevent.type <= base + RRNotify) &&
+      XRRUpdateConfiguration(&xevent)) {
+    if (xevent.type == base + RRScreenChangeNotify) {
+      view->impl->fetchedRate = 0; // Force reload of cached value
+    }
+  }
+
+  const PuglEvent event = {{PUGL_NOTHING, 0U}};
+  return event;
+}
+#endif
 
 static bool
 handleTimerEvent(PuglWorld* const world, const XEvent xevent)
@@ -1948,14 +2125,118 @@ handleTimerEvent(PuglWorld* const world, const XEvent xevent)
   return false;
 }
 
+static bool
+handleRootEvent(PuglWorld* const world, XEvent xevent)
+{
+  Display* const display = world->impl->display;
+  const int      screen  = DefaultScreen(display);
+
+  if (xevent.xany.window == RootWindow(display, screen)) {
+    if (xevent.type == PropertyNotify &&
+        xevent.xproperty.atom == world->impl->atoms.NET_ACTIVE_WINDOW) {
+      const Window oldActiveWindow = world->impl->activeWindow;
+      world->impl->activeWindow    = puglX11GetActiveWindow(world);
+      for (size_t i = 0; i < world->numViews; ++i) {
+        PuglView* const view = world->views[i];
+        if (view->impl->win == oldActiveWindow ||
+            view->impl->win == world->impl->activeWindow) {
+          // Send an empty event via X11 to wake up the view to reconfigure
+          XEvent ping = makeClientMessage(
+            view, world->impl->atoms.PUGL_WAKEUP_MSG, 0, 0, 0, 0, 0);
+          XSendEvent(display, view->impl->win, False, 0, &ping);
+        }
+      }
+    }
+
+#if USE_XRANDR
+    const int base = world->impl->rrEventBase;
+    if (world->impl->hasRr &&
+        (xevent.type == ConfigureNotify ||
+         (xevent.type >= base && xevent.type <= base + RRNotify))) {
+      return XRRUpdateConfiguration(&xevent);
+    }
+#endif
+  }
+
+  return false;
+}
+
+static PuglStatus
+handleViewEvent(PuglWorld* const world,
+                PuglView* const  view,
+                const XEvent     xevent)
+{
+  PuglStatus     st      = PUGL_SUCCESS;
+  Display* const display = world->impl->display;
+
+  // Generate a synthetic event if the view's active state has changed
+  const bool isActive  = (view->impl->win == world->impl->activeWindow);
+  const bool wasActive = (view->lastConfigure.style & PUGL_VIEW_STYLE_ACTIVE);
+  if (isActive != wasActive) {
+    const PuglEvent event = getCurrentConfiguration(view);
+    puglDispatchEvent(view, &event);
+  }
+
+  // Handle special events
+  PuglInternals* const impl = view->impl;
+  if (xevent.type == KeyRelease && view->hints[PUGL_IGNORE_KEY_REPEAT]) {
+    XEvent next;
+    if (XCheckTypedWindowEvent(display, impl->win, KeyPress, &next) &&
+        next.type == KeyPress && next.xkey.time == xevent.xkey.time &&
+        next.xkey.keycode == xevent.xkey.keycode) {
+      return PUGL_SUCCESS;
+    }
+  } else if (xevent.type == SelectionClear) {
+    PuglX11Clipboard* const board =
+      getX11SelectionClipboard(view, xevent.xselectionclear.selection);
+    if (board) {
+      clearX11Clipboard(board);
+    }
+  } else if (xevent.type == SelectionNotify) {
+    st = handleSelectionNotify(world, view, &xevent.xselection);
+  } else if (xevent.type == SelectionRequest) {
+    st = handleSelectionRequest(world, view, &xevent.xselectionrequest);
+  }
+
+  if (st) {
+    return st;
+  }
+
+  // Translate X11 event to Pugl event
+  PuglEvent event = translateEvent(view, xevent);
+
+  if (event.type == PUGL_EXPOSE) { // Expand damage to be exposed after loop
+    XRectangle rect = {
+      event.expose.x, event.expose.y, event.expose.width, event.expose.height};
+    XUnionRectWithRegion(&rect, view->impl->damage, view->impl->damage);
+  } else {
+    if (event.type == PUGL_FOCUS_IN) { // Set the input context focus
+      if (view->impl->xic) {
+        XSetICFocus(view->impl->xic);
+      }
+    } else if (event.type == PUGL_FOCUS_OUT) { // Unset the input context focus
+      if (view->impl->xic) {
+        XUnsetICFocus(view->impl->xic);
+      }
+#if USE_XRANDR
+    } else if (!event.type) {
+      event = handleRandrEvent(view, xevent);
+#endif
+    }
+
+    if (event.type) {
+      st = puglDispatchEvent(view, &event);
+    }
+  }
+
+  return st;
+}
+
 static PuglStatus
 dispatchX11Events(PuglWorld* const world)
 {
-  PuglStatus st = PUGL_SUCCESS;
-
-  // Flush output to the server once at the start
-  Display* display = world->impl->display;
-  XFlush(display);
+  PuglStatus     st      = PUGL_SUCCESS;
+  Display* const display = world->impl->display;
 
   // Process all queued events (without further flushing)
   while (XEventsQueued(display, QueuedAfterReading) > 0) {
@@ -1966,116 +2247,67 @@ dispatchX11Events(PuglWorld* const world)
       continue;
     }
 
-    PuglView* const view = findView(world, xevent.xany.window);
-    if (!view) {
+    if (handleRootEvent(world, xevent)) {
       continue;
     }
 
-    // Handle special events
-    PuglInternals* const impl = view->impl;
-    if (xevent.type == KeyRelease && view->hints[PUGL_IGNORE_KEY_REPEAT]) {
-      XEvent next;
-      if (XCheckTypedWindowEvent(display, impl->win, KeyPress, &next) &&
-          next.type == KeyPress && next.xkey.time == xevent.xkey.time &&
-          next.xkey.keycode == xevent.xkey.keycode) {
-        continue;
-      }
-    } else if (xevent.type == SelectionClear) {
-      PuglX11Clipboard* const board =
-        getX11SelectionClipboard(view, xevent.xselectionclear.selection);
-      if (board) {
-        clearX11Clipboard(board);
-      }
-    } else if (xevent.type == SelectionNotify) {
-      st = handleSelectionNotify(world, view, &xevent.xselection);
-    } else if (xevent.type == SelectionRequest) {
-      st = handleSelectionRequest(world, view, &xevent.xselectionrequest);
-    }
-
-    if (st) {
-      break;
-    }
-
-    // Translate X11 event to Pugl event
-    const PuglEvent event = translateEvent(view, xevent);
-
-    switch (event.type) {
-    case PUGL_EXPOSE:
-      // Expand expose event to be dispatched after loop
-      mergeExposeEvents(&view->impl->pendingExpose.expose, &event.expose);
-      break;
-    case PUGL_FOCUS_IN:
-      // Set the input context focus
-      if (view->impl->xic) {
-        XSetICFocus(view->impl->xic);
-      }
-      break;
-    case PUGL_FOCUS_OUT:
-      // Unset the input context focus
-      if (view->impl->xic) {
-        XUnsetICFocus(view->impl->xic);
-      }
-      break;
-    default:
-      // Dispatch event to application immediately
-      st = puglDispatchEvent(view, &event);
-      break;
+    PuglView* const view = findView(world, xevent.xany.window);
+    if (view) {
+      st = handleViewEvent(world, view, xevent);
     }
   }
-
-  // Flush any events we may have sent in this frame to reduce latency
-  XFlush(display);
 
   return st;
 }
 
 PuglStatus
-puglUpdate(PuglWorld* const world, const double timeout)
+puglUpdateWorld(PuglWorld* const world, const double timeout)
 {
-  const double         startTime  = puglGetTime(world);
-  const PuglWorldState startState = world->state;
-  PuglStatus           st0        = PUGL_SUCCESS;
-  PuglStatus           st1        = PUGL_SUCCESS;
+  PuglStatus            st0       = PUGL_SUCCESS;
+  PuglStatus            st1       = PUGL_SUCCESS;
+  const PuglNanoseconds startNs   = puglGetNanoseconds(world);
+  const PuglNanoseconds timeoutNs = (PuglNanoseconds)(timeout * 1e9);
 
-  if (startState == PUGL_WORLD_IDLE) {
-    world->state = PUGL_WORLD_UPDATING;
-  } else if (startState != PUGL_WORLD_RECURSING) {
-    return PUGL_BAD_CALL;
-  }
+  XFlush(world->impl->display);
 
-  if (timeout < 0.0) {
-    if (!(st0 = pollX11Socket(world, timeout))) {
+  if (timeoutNs < 0) {
+    if (!(st0 = pollX11Socket(world, timeoutNs))) {
       st0 = dispatchX11Events(world);
     }
-  } else if (timeout <= 0.001) {
+  } else if (timeoutNs <= 1000000) {
     st0 = dispatchX11Events(world);
   } else {
-    const double endTime = startTime + timeout - 0.001;
-    double       t       = startTime;
-    while (!st0 && t < endTime) {
-      if (!(st0 = pollX11Socket(world, endTime - t))) {
+    const PuglNanoseconds endNs = startNs + timeoutNs;
+    PuglNanoseconds       t     = startNs;
+    while (!st0 && t < endNs) {
+      if (!(st0 = pollX11Socket(world, endNs - t))) {
         st0 = dispatchX11Events(world);
+        XFlush(world->impl->display);
       }
 
-      t = puglGetTime(world);
+      t = puglGetNanoseconds(world);
     }
   }
 
-  st1          = flushExposures(world);
-  world->state = startState;
+  st1 = flushExposures(world);
   return st0 ? st0 : st1;
+}
+
+PuglNanoseconds
+puglGetNanoseconds(const PuglWorld* PUGL_UNUSED(world))
+{
+  struct timespec ts = {0, 0};
+  return clock_gettime(CLOCK_MONOTONIC, &ts)
+           ? 0
+           : ((1000000000L * ts.tv_sec) + ts.tv_nsec);
 }
 
 double
 puglGetTime(const PuglWorld* const world)
 {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts)) {
-    return 0.0;
-  }
+  const PuglNanoseconds nanoseconds = puglGetNanoseconds(world);
 
-  return ((double)ts.tv_sec + ((double)ts.tv_nsec / 1000000000.0)) -
-         world->startTime;
+  return (double)nanoseconds / 1e9;
 }
 
 PuglStatus
@@ -2092,28 +2324,25 @@ puglObscureRegion(PuglView* const view,
                   const unsigned  width,
                   const unsigned  height)
 {
-  if (!puglIsValidPosition(x, y) || !puglIsValidSize(width, height)) {
-    return PUGL_BAD_PARAMETER;
+  PuglStatus st = puglPreObscureRegion(view, x, y, width, height);
+  if (st) {
+    return st;
   }
 
-  const PuglCoord cx = MAX((PuglCoord)0, (PuglCoord)x);
-  const PuglCoord cy = MAX((PuglCoord)0, (PuglCoord)y);
-  const PuglSpan  cw = MIN(view->lastConfigure.width, (PuglSpan)width);
-  const PuglSpan  ch = MIN(view->lastConfigure.height, (PuglSpan)height);
-
-  const PuglExposeEvent event = {PUGL_EXPOSE, 0U, cx, cy, cw, ch};
-
-  PuglStatus st = PUGL_SUCCESS;
   if (view->world->state == PUGL_WORLD_UPDATING) {
-    // Currently dispatching events, add/expand expose for the loop end
-    mergeExposeEvents(&view->impl->pendingExpose.expose, &event);
-  } else if (view->world->state == PUGL_WORLD_EXPOSING) {
-    st = PUGL_BAD_CALL;
+    // Currently dispatching events, expand damage to be exposed at loop end
+    XRectangle rect = {(short)x, (short)y, (PuglSpan)width, (PuglSpan)height};
+    XUnionRectWithRegion(&rect, view->impl->damage, view->impl->damage);
   } else if (view->impl->win) {
     // Not dispatching events, send an X expose so we wake up next time
-    PuglEvent exposeEvent = {{PUGL_EXPOSE, 0U}};
-    exposeEvent.expose    = event;
-    st                    = puglSendEvent(view, &exposeEvent);
+    const PuglEvent event = {
+      .expose = {PUGL_EXPOSE,
+                 0U,
+                 (PuglCoord)x,
+                 (PuglCoord)y,
+                 MIN(view->lastConfigure.width, (PuglSpan)width),
+                 MIN(view->lastConfigure.height, (PuglSpan)height)}};
+    st = puglSendEvent(view, &event);
   }
   return st;
 }
@@ -2132,28 +2361,16 @@ puglApplyViewString(PuglView* const      view,
   Display* const      display = view->world->impl->display;
   const PuglX11Atoms* atoms   = &view->world->impl->atoms;
 
-  if (!view->impl->win) {
-    return PUGL_SUCCESS;
-  }
-
-  switch (key) {
-  case PUGL_APPLICATION_NAME:
-  case PUGL_CLASS_NAME:
-    break;
-
-  case PUGL_WINDOW_TITLE:
-    if (value) {
-      XStoreName(display, view->impl->win, value);
-      XChangeProperty(display,
-                      view->impl->win,
-                      atoms->NET_WM_NAME,
-                      atoms->UTF8_STRING,
-                      8,
-                      PropModeReplace,
-                      (const uint8_t*)value,
-                      (int)strlen(value));
-    }
-    break;
+  if (key == PUGL_WINDOW_TITLE && value && view->impl->win) {
+    XStoreName(display, view->impl->win, value);
+    XChangeProperty(display,
+                    view->impl->win,
+                    atoms->NET_WM_NAME,
+                    atoms->UTF8_STRING,
+                    8,
+                    PropModeReplace,
+                    (const uint8_t*)value,
+                    (int)strlen(value));
   }
 
   return PUGL_SUCCESS;
@@ -2293,19 +2510,16 @@ puglAcceptOffer(PuglView* const                 view,
 
   const long rootPos  = (rootRegion.x << 16) | rootRegion.y;
   const long rootSize = (rootRegion.width << 16) | rootRegion.height;
-  XEvent     reply    = {ClientMessage};
+  XEvent     reply =
+    makeClientMessage(view,
+                      atoms->XdndStatus,
+                      (long)impl->win,
+                      1,
+                      rootPos,
+                      rootSize,
+                      (long)getX11ActionAtom(view, impl->drag.acceptedAction));
 
-  reply.xclient.display      = display;
-  reply.xclient.window       = impl->drag.source;
-  reply.xclient.message_type = atoms->XdndStatus;
-  reply.xclient.format       = 32;
-  reply.xclient.data.l[0]    = (long)impl->win;
-  reply.xclient.data.l[1]    = 1;
-  reply.xclient.data.l[2]    = rootPos;
-  reply.xclient.data.l[3]    = rootSize;
-  reply.xclient.data.l[4] =
-    (long)getX11ActionAtom(view, impl->drag.acceptedAction);
-
+  reply.xclient.window = impl->drag.source;
   return XSendEvent(display, impl->drag.source, False, NoEventMask, &reply)
            ? PUGL_SUCCESS
            : PUGL_FAILURE;
@@ -2335,17 +2549,10 @@ puglRejectOffer(PuglView* const                 view,
 
     const long rootPos  = (rootRegion.x << 16) | rootRegion.y;
     const long rootSize = (rootRegion.width << 16) | rootRegion.height;
-    XEvent     reply    = {ClientMessage};
+    XEvent     reply    = makeClientMessage(
+      view, atoms->XdndStatus, (long)impl->win, 0, rootPos, rootSize, 0);
 
-    reply.xclient.display      = display;
-    reply.xclient.window       = impl->drag.source;
-    reply.xclient.message_type = atoms->XdndStatus;
-    reply.xclient.format       = 32;
-    reply.xclient.data.l[0]    = (long)impl->win;
-    reply.xclient.data.l[1]    = 0;
-    reply.xclient.data.l[2]    = rootPos;
-    reply.xclient.data.l[3]    = rootSize;
-
+    reply.xclient.window = impl->drag.source;
     return XSendEvent(display, impl->drag.source, False, NoEventMask, &reply)
              ? PUGL_SUCCESS
              : PUGL_FAILURE;
@@ -2453,7 +2660,7 @@ puglSetCursor(PuglView* const view, const PuglCursor cursor)
 // Semi-public platform API used by backends
 
 PuglStatus
-puglX11Configure(PuglView* view)
+puglX11Attach(PuglView* view)
 {
   PuglInternals* const impl    = view->impl;
   Display* const       display = view->world->impl->display;
@@ -2471,4 +2678,11 @@ puglX11Configure(PuglView* view)
   view->hints[PUGL_ALPHA_BITS] = 0;
 
   return PUGL_SUCCESS;
+}
+
+void
+puglX11Detach(PuglView* view)
+{
+  XFree(view->impl->vi);
+  view->impl->vi = NULL;
 }

@@ -169,6 +169,7 @@ typedef struct {
   unsigned configureCalls;
   unsigned createCalls;
   unsigned destroyCalls;
+  unsigned detachCalls;
 } PuglIOSTest45BackendState;
 
 static PuglStatus
@@ -188,6 +189,14 @@ puglIosTest45Configure(PuglView* const view)
   return state->mode == PUGL_IOS_TEST45_CONFIGURE_FAIL
            ? PUGL_BAD_CONFIGURATION
            : PUGL_SUCCESS;
+}
+
+static void
+puglIosTest45Detach(PuglView* const view)
+{
+  PuglIOSTest45BackendState* const state =
+    (PuglIOSTest45BackendState*)puglGetHandle(view);
+  ++state->detachCalls;
 }
 
 static PuglStatus
@@ -220,7 +229,7 @@ puglIosTest45Destroy(PuglView* const view)
 }
 
 static PuglStatus
-puglIosTest45Enter(PuglView* const view, const PuglExposeEvent* const expose)
+puglIosTest45Enter(PuglView* const view, const bool expose)
 {
   (void)view;
   (void)expose;
@@ -228,7 +237,15 @@ puglIosTest45Enter(PuglView* const view, const PuglExposeEvent* const expose)
 }
 
 static PuglStatus
-puglIosTest45Leave(PuglView* const view, const PuglExposeEvent* const expose)
+puglIosTest45Damage(PuglView* const view, const PuglDamageEvent* const damage)
+{
+  (void)view;
+  (void)damage;
+  return PUGL_SUCCESS;
+}
+
+static PuglStatus
+puglIosTest45Leave(PuglView* const view, const bool expose)
 {
   (void)view;
   (void)expose;
@@ -244,9 +261,11 @@ puglIosTest45GetContext(PuglView* const view)
 
 static const PuglBackend puglIosTest45FaultBackend = {
   puglIosTest45Configure,
+  puglIosTest45Detach,
   puglIosTest45Create,
   puglIosTest45Destroy,
   puglIosTest45Enter,
+  puglIosTest45Damage,
   puglIosTest45Leave,
   puglIosTest45GetContext,
 };
@@ -469,13 +488,14 @@ puglIosTest45PrepareFaultView(PuglWorld* const                 world,
   XCTAssertNotEqual(world, NULL);
 
   PuglIOSTest45BackendState configureFailure = {
-    PUGL_IOS_TEST45_CONFIGURE_FAIL, 0U, 0U, 0U};
+    PUGL_IOS_TEST45_CONFIGURE_FAIL, 0U, 0U, 0U, 0U};
   PuglView* view = puglIosTest45PrepareFaultView(
     world, controller.view, &configureFailure);
   XCTAssertNotEqual(view, NULL);
   XCTAssertEqual(puglShow(view, PUGL_SHOW_PASSIVE), PUGL_BAD_CONFIGURATION);
   XCTAssertEqual(configureFailure.configureCalls, 1U);
   XCTAssertEqual(configureFailure.createCalls, 0U);
+  XCTAssertEqual(configureFailure.detachCalls, 0U);
   XCTAssertEqual(configureFailure.destroyCalls, 0U);
   XCTAssertEqual(view->impl->wrapperView, nil);
   XCTAssertEqual(view->impl->textInputView, nil);
@@ -483,12 +503,13 @@ puglIosTest45PrepareFaultView(PuglWorld* const                 world,
   puglFreeView(view);
 
   PuglIOSTest45BackendState createFailure = {
-    PUGL_IOS_TEST45_CREATE_FAIL_WITH_DRAW_VIEW, 0U, 0U, 0U};
+    PUGL_IOS_TEST45_CREATE_FAIL_WITH_DRAW_VIEW, 0U, 0U, 0U, 0U};
   view = puglIosTest45PrepareFaultView(world, controller.view, &createFailure);
   XCTAssertNotEqual(view, NULL);
   XCTAssertEqual(puglShow(view, PUGL_SHOW_PASSIVE), PUGL_BACKEND_FAILED);
   XCTAssertEqual(createFailure.configureCalls, 1U);
   XCTAssertEqual(createFailure.createCalls, 1U);
+  XCTAssertEqual(createFailure.detachCalls, 1U);
   XCTAssertEqual(createFailure.destroyCalls, 1U);
   XCTAssertEqual(view->impl->wrapperView, nil);
   XCTAssertEqual(view->impl->textInputView, nil);
@@ -496,12 +517,13 @@ puglIosTest45PrepareFaultView(PuglWorld* const                 world,
   puglFreeView(view);
 
   PuglIOSTest45BackendState missingDrawView = {
-    PUGL_IOS_TEST45_CREATE_SUCCESS_WITHOUT_DRAW_VIEW, 0U, 0U, 0U};
+    PUGL_IOS_TEST45_CREATE_SUCCESS_WITHOUT_DRAW_VIEW, 0U, 0U, 0U, 0U};
   view = puglIosTest45PrepareFaultView(world, controller.view, &missingDrawView);
   XCTAssertNotEqual(view, NULL);
   XCTAssertEqual(puglShow(view, PUGL_SHOW_PASSIVE), PUGL_BACKEND_FAILED);
   XCTAssertEqual(missingDrawView.configureCalls, 1U);
   XCTAssertEqual(missingDrawView.createCalls, 1U);
+  XCTAssertEqual(missingDrawView.detachCalls, 1U);
   XCTAssertEqual(missingDrawView.destroyCalls, 1U);
   XCTAssertEqual(view->impl->wrapperView, nil);
   XCTAssertEqual(view->impl->textInputView, nil);

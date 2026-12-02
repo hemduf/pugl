@@ -1,4 +1,4 @@
-// Copyright 2012-2022 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 #include "stub.h"
@@ -110,7 +110,7 @@ ensureHint(PuglView* const view, const PuglViewHint hint, const int value)
 }
 
 static PuglStatus
-puglWinGlConfigure(PuglView* view)
+puglWinGlAttach(PuglView* view)
 {
   PuglInternals* impl = view->impl;
 
@@ -195,6 +195,13 @@ puglWinGlConfigure(PuglView* view)
   return PUGL_SUCCESS;
 }
 
+static void
+puglWinGlDetach(PuglView* view)
+{
+  free(view->impl->surface);
+  view->impl->surface = NULL;
+}
+
 static PuglStatus
 puglWinGlCreate(PuglView* view)
 {
@@ -260,13 +267,12 @@ puglWinGlDestroy(PuglView* view)
   if (surface) {
     wglMakeCurrent(NULL, NULL);
     wglDeleteContext(surface->hglrc);
-    free(surface);
-    view->impl->surface = NULL;
+    surface->hglrc = NULL;
   }
 }
 
 static PuglStatus
-puglWinGlEnter(PuglView* view, const PuglExposeEvent* expose)
+puglWinGlEnter(PuglView* view, const bool expose)
 {
   PuglWinGlSurface* surface = (PuglWinGlSurface*)view->impl->surface;
   if (!surface || !surface->hglrc) {
@@ -279,7 +285,7 @@ puglWinGlEnter(PuglView* view, const PuglExposeEvent* expose)
 }
 
 static PuglStatus
-puglWinGlLeave(PuglView* view, const PuglExposeEvent* expose)
+puglWinGlLeave(PuglView* view, const bool expose)
 {
   if (expose) {
     SwapBuffers(view->impl->hdc);
@@ -306,22 +312,24 @@ puglGetProcAddress(const char* name)
 PuglStatus
 puglEnterContext(PuglView* view)
 {
-  return view->backend->enter(view, NULL);
+  return view->backend->enter(view, false);
 }
 
 PuglStatus
 puglLeaveContext(PuglView* view)
 {
-  return view->backend->leave(view, NULL);
+  return view->backend->leave(view, false);
 }
 
 const PuglBackend*
 puglGlBackend(void)
 {
-  static const PuglBackend backend = {puglWinGlConfigure,
+  static const PuglBackend backend = {puglWinGlAttach,
+                                      puglWinGlDetach,
                                       puglWinGlCreate,
                                       puglWinGlDestroy,
                                       puglWinGlEnter,
+                                      puglStubDamage,
                                       puglWinGlLeave,
                                       puglStubGetContext};
 

@@ -13,7 +13,7 @@ project(
   ],
   license: 'ISC',
   meson_version: '>= 0.54.0',
-  version: '0.5.7',
+  version: '0.7.1',
 )
 
 pugl_src_root = meson.current_source_dir()
@@ -47,12 +47,10 @@ c_suppressions = []
 if cc.get_id() == 'clang'
   if warning_level == 'everything'
     c_suppressions += [
-      '-Wno-bad-function-cast',
       '-Wno-cast-function-type-strict',
       '-Wno-declaration-after-statement',
       '-Wno-padded',
       '-Wno-switch-default',
-      '-Wno-switch-enum',
       '-Wno-unsafe-buffer-usage',
     ]
 
@@ -60,14 +58,19 @@ if cc.get_id() == 'clang'
       c_suppressions += ['-Wno-poison-system-directories']
     endif
 
+    if host_machine.system() == 'freebsd'
+      c_suppressions += [
+        '-Wno-c11-extensions',
+        '-Wno-documentation',
+      ]
+    endif
+
     if host_machine.system() == 'windows'
       c_suppressions += [
+        '-D_CRT_SECURE_NO_WARNINGS',
         '-Wno-cast-function-type',
-        '-Wno-covered-switch-default',
-        '-Wno-deprecated-declarations',
         '-Wno-format-nonliteral',
         '-Wno-nonportable-system-include-path',
-        '-Wno-unused-macros',
       ]
     endif
   endif
@@ -75,19 +78,18 @@ if cc.get_id() == 'clang'
 elif cc.get_id() == 'gcc'
   if warning_level == 'everything'
     c_suppressions += [
-      '-Wno-bad-function-cast',
       '-Wno-inline',
       '-Wno-padded',
+      '-Wno-suggest-attribute=const',
       '-Wno-suggest-attribute=pure',
       '-Wno-switch-default',
-      '-Wno-switch-enum',
       '-Wno-unsuffixed-float-constants',
     ]
 
     if host_machine.system() == 'windows'
       c_suppressions += [
+        '-Wno-bad-function-cast',
         '-Wno-cast-function-type',
-        '-Wno-float-equal',
         '-Wno-pedantic',
         '-Wno-suggest-attribute=format',
       ]
@@ -103,7 +105,6 @@ elif cc.get_id() == 'msvc'
 
   if warning_level == 'everything'
     c_suppressions += [
-      '/wd4061',  # enumerator in switch is not explicitly handled
       '/wd4191',  # unsafe conversion from type to type
       '/wd4514',  # unreferenced inline function has been removed
       '/wd4710',  # function not inlined
@@ -127,16 +128,9 @@ objc_suppressions = []
 if is_variable('objcc')
   if warning_level == 'everything'
     objc_suppressions = [
-      '-Wno-switch-enum',
-      '-Wno-bad-function-cast',
-      '-Wno-declaration-after-statement',
       '-Wno-direct-ivar-access',
       '-Wno-objc-messaging-id',
-      '-Wno-padded',
-      '-Wno-pedantic',
       '-Wno-poison-system-directories',
-      '-Wno-switch-default',
-      '-Wno-switch-enum',
       '-Wno-undeclared-selector',
     ]
 
@@ -148,7 +142,66 @@ endif
 # Set additional suppressions for OpenGL code
 opengl_args = []
 if host_machine.system() == 'darwin'
-  opengl_args += ['-DGL_SILENCE_DEPRECATION', '-Wno-deprecated-declarations']
+  opengl_args += ['-DGL_SILENCE_DEPRECATION']
+endif
+
+########################################
+# Cross-Platform Graphics Dependencies #
+########################################
+
+is_emscripten = host_machine.system() == 'emscripten'
+
+gl_link_args = []
+if is_emscripten
+  # WebGL is provided by the Emscripten runtime
+  if get_option('opengl').disabled()
+    opengl_dep = dependency('', required: false)
+  else
+    opengl_dep = declare_dependency()
+    gl_link_args = ['-sMAX_WEBGL_VERSION=2']
+  endif
+elif is_ios
+  if get_option('opengl').disabled()
+    opengl_dep = dependency('', required: false)
+  else
+    opengl_dep = dependency(
+      'appleframeworks',
+      modules: ['OpenGLES', 'QuartzCore'],
+      required: true,
+    )
+  endif
+else
+  opengl_dep = dependency(
+    'GL',
+    include_type: 'system',
+    required: get_option('opengl'),
+  )
+endif
+
+if is_emscripten or is_ios
+  if is_ios and get_option('cairo').enabled()
+    error('The Cairo backend is not supported on iOS')
+  endif
+  cairo_dep = dependency('', required: false)
+else
+  cairo_dep = dependency(
+    'cairo',
+    include_type: 'system',
+    required: get_option('cairo'),
+  )
+endif
+
+if is_emscripten or is_ios
+  if is_ios and get_option('vulkan').enabled()
+    error('The Vulkan backend is not supported on iOS')
+  endif
+  vulkan_dep = dependency('', required: false)
+else
+  vulkan_dep = dependency(
+    'vulkan',
+    include_type: 'system',
+    required: get_option('vulkan'),
+  )
 endif
 
 #############
@@ -159,6 +212,7 @@ dl_dep = cc.find_library('dl', required: false)
 m_dep = cc.find_library('m', required: false)
 
 platform_link_args = []
+gl_backend_deps = []
 
 if is_ios
   # iOS / iPadOS.  Pugl is normally embedded in a host-provided UIView, which
@@ -171,6 +225,7 @@ if is_ios
 
   platform = 'ios'
   platform_sources = files('src/ios.m')
+  gl_backend_deps += [opengl_dep]
   core_deps = [framework_deps]
   backend_extension = '.m'
   soversion = ''
@@ -200,7 +255,9 @@ elif host_machine.system() == 'darwin'
   backend_extension = '.m'
   soversion = meson.project_version().split('.')[0]
 
-  platform_args = ['-DGL_SILENCE_DEPRECATION', '-Wno-deprecated-declarations']
+  platform_args = [
+    '-mmacos-version-min=@0@'.format(get_option('macos_version')),
+  ]
 
 elif host_machine.system() == 'windows'
   # Windows
@@ -278,11 +335,12 @@ elif host_machine.system() == 'windows'
 
   platform = 'win'
   platform_sources = files('src/win.c')
+  gl_backend_deps += [opengl_dep]
   core_deps = [dwmapi_dep, gdi32_dep, shell32_dep, shlwapi_dep, user32_dep]
   backend_extension = '.c'
   soversion = ''  # Avoid redundant version in DLL name
 
-elif host_machine.system() == 'emscripten'
+elif is_emscripten
   # WebAssembly via Emscripten
 
   if get_option('default_library') != 'static'
@@ -291,48 +349,55 @@ elif host_machine.system() == 'emscripten'
 
   platform = 'emscripten'
   platform_sources = files('src/emscripten.c', 'src/emscripten_events.c')
+  gl_backend_deps += [opengl_dep]
   platform_args = []
   core_deps = []
   backend_extension = '.c'
   soversion = ''
 
 else
-  # X11
-  x11_dep = cc.find_library('X11')
+  # POSIX
+
   platform_args = ['-D_POSIX_C_SOURCE=200809L']
-
-  xcursor_dep = cc.find_library('Xcursor', required: get_option('xcursor'))
-  platform_args += ['-DUSE_XCURSOR=@0@'.format(xcursor_dep.found().to_int())]
-
-  xrandr_dep = cc.find_library('Xrandr', required: get_option('xrandr'))
-  platform_args += ['-DUSE_XRANDR=@0@'.format(xrandr_dep.found().to_int())]
-
-  use_xsync = false
-  xext_dep = cc.find_library('Xext', required: get_option('xsync'))
-  if xext_dep.found()
-    xsync_fragment = '''#include <X11/Xlib.h>
-      #include <X11/extensions/sync.h>
-      int main(void) { XSyncQueryExtension(0, 0, 0); return 0; }'''
-    use_xsync = cc.compiles(xsync_fragment, name: 'Xsync')
-    if (not use_xsync) and (get_option('xsync') == 'enabled')
-      error('C header <X11/extensions/sync.h> not found')
-    endif
-  endif
-  platform_args += ['-DUSE_XSYNC=@0@'.format(use_xsync.to_int())]
-
-  x11_suppressions = []
-  if cc.get_id() == 'clang'
-    x11_suppressions += [
-      '-Wno-reserved-identifier',  # FD_ZERO
-    ]
-  endif
-
-  platform = 'x11'
-  platform_sources = files('src/x11.c')
-  platform_args += cc.get_supported_arguments(x11_suppressions)
-  core_deps = [x11_dep, xcursor_dep, xext_dep, xrandr_dep]
   backend_extension = '.c'
   soversion = meson.project_version().split('.')[0]
+
+  x11_dep = cc.find_library('X11')
+  if x11_dep.found()
+    # X11
+
+    xcursor_dep = cc.find_library('Xcursor', required: get_option('xcursor'))
+    platform_args += ['-DUSE_XCURSOR=@0@'.format(xcursor_dep.found().to_int())]
+
+    xrandr_dep = cc.find_library('Xrandr', required: get_option('xrandr'))
+    platform_args += ['-DUSE_XRANDR=@0@'.format(xrandr_dep.found().to_int())]
+
+    use_xsync = false
+    xext_dep = cc.find_library('Xext', required: get_option('xsync'))
+    if xext_dep.found() and not get_option('xsync').disabled()
+      xsync_fragment = '''#include <X11/Xlib.h>
+      #include <X11/extensions/sync.h>
+      int main(void) { XSyncQueryExtension(0, 0, 0); return 0; }'''
+      use_xsync = cc.compiles(xsync_fragment, name: 'Xsync')
+      if (not use_xsync) and get_option('xsync').enabled()
+        error('C header <X11/extensions/sync.h> not found')
+      endif
+    endif
+    platform_args += ['-DUSE_XSYNC=@0@'.format(use_xsync.to_int())]
+
+    x11_suppressions = []
+    if cc.get_id() == 'clang'
+      x11_suppressions += [
+        '-Wno-reserved-identifier',  # FD_ZERO
+      ]
+    endif
+
+    platform = 'x11'
+    platform_sources = files('src/x11.c')
+    gl_backend_deps += [cc.find_library('GLX', required: get_option('opengl'))]
+    platform_args += cc.get_supported_arguments(x11_suppressions)
+    core_deps = [x11_dep, xcursor_dep, xext_dep, xrandr_dep]
+  endif
 endif
 
 ################
@@ -348,7 +413,8 @@ install = (
   get_option('install').enabled()
   or (
     get_option('install').auto()
-    and not (meson.is_subproject() and default_library == 'static')
+    and not (meson.is_subproject()
+    and default_library == 'static')
   )
 )
 
@@ -444,43 +510,18 @@ endif
 
 # OpenGL Backend #
 
-gl_link_args = []
-if platform == 'emscripten'
-  if get_option('opengl').disabled()
-    opengl_dep = dependency('', required: false)
-  else
-    opengl_dep = declare_dependency()
-    gl_link_args = ['-sMAX_WEBGL_VERSION=2']
-  endif
-elif platform == 'ios'
-  if get_option('opengl').disabled()
-    opengl_dep = dependency('', required: false)
-  else
-    opengl_dep = dependency(
-      'appleframeworks',
-      modules: ['OpenGLES', 'QuartzCore'],
-      required: true,
-    )
-  endif
-else
-  opengl_dep = dependency(
-    'GL',
-    include_type: 'system',
-    required: get_option('opengl'),
-  )
-endif
 if opengl_dep.found()
   gl_backend = library(
     'pugl_@0@_gl@1@'.format(platform, version_suffix),
     files('src' / (platform + '_gl' + backend_extension)),
     c_args: c_suppressions + library_args,
-    dependencies: [pugl_dep, opengl_dep],
+    dependencies: [pugl_dep] + gl_backend_deps,
     gnu_symbol_visibility: 'hidden',
     implicit_include_directories: false,
     include_directories: includes,
     install: install,
     link_args: platform_link_args,
-    objc_args: objc_suppressions + library_args,
+    objc_args: objc_suppressions + library_args + opengl_args,
     soversion: soversion,
     version: meson.project_version(),
   )
@@ -489,7 +530,7 @@ if opengl_dep.found()
     compile_args: usage_args,
     link_args: gl_link_args,
     link_with: gl_backend,
-    dependencies: [pugl_dep, opengl_dep],
+    dependencies: [pugl_dep, opengl_dep] + gl_backend_deps,
   )
 
   gl_pkg_name = 'pugl-gl-@0@'.format(major_version)
@@ -509,31 +550,7 @@ endif
 
 # Cairo Backend #
 
-if platform == 'emscripten' or platform == 'ios'
-  if platform == 'ios' and get_option('cairo').enabled()
-    error('The Cairo backend is not supported on iOS')
-  endif
-  cairo_dep = dependency('', required: false)
-else
-  cairo_dep = dependency(
-    'cairo',
-    include_type: 'system',
-    required: get_option('cairo'),
-  )
-endif
 if cairo_dep.found()
-  cairo_args = []
-  if cc.get_id() == 'clang'
-    cairo_args += [
-      '-Wno-documentation',
-      '-Wno-documentation-unknown-command',
-      '-Wno-reserved-identifier',
-    ]
-  endif
-
-  cairo_args = cc.get_supported_arguments(cairo_args)
-  cairo_args += library_args
-
   cairo_framework_deps = []
   if host_machine.system() == 'darwin'
     cairo_framework_deps = dependency(
@@ -546,14 +563,14 @@ if cairo_dep.found()
   cairo_backend = library(
     'pugl_@0@_cairo@1@'.format(platform, version_suffix),
     files('src' / (platform + '_cairo' + backend_extension)),
-    c_args: c_suppressions + cairo_args,
+    c_args: c_suppressions + library_args,
     dependencies: [pugl_dep, cairo_dep, cairo_framework_deps],
     gnu_symbol_visibility: 'hidden',
     implicit_include_directories: false,
     include_directories: includes,
     install: install,
     link_args: platform_link_args,
-    objc_args: objc_suppressions + cairo_args,
+    objc_args: objc_suppressions + library_args,
     soversion: soversion,
     version: meson.project_version(),
   )
@@ -579,19 +596,8 @@ if cairo_dep.found()
   endif
 endif
 
-# Vulkan
-if platform == 'emscripten' or platform == 'ios'
-  if platform == 'ios' and get_option('vulkan').enabled()
-    error('The Vulkan backend is not supported on iOS')
-  endif
-  vulkan_dep = dependency('', required: false)
-else
-  vulkan_dep = dependency(
-    'vulkan',
-    include_type: 'system',
-    required: get_option('vulkan'),
-  )
-endif
+# Vulkan Backend #
+
 if vulkan_dep.found()
   thread_dep = dependency('threads', include_type: 'system')
 
@@ -657,6 +663,33 @@ subdir('include')
 if not get_option('tests').disabled() or not get_option('examples').disabled()
   puglutil = subproject('puglutil')
   puglutil_dep = puglutil.get_variable('puglutil_dep')
+
+  tests_option_string = 'enabled'
+  if get_option('tests').disabled()
+    tests_option_string = 'disabled'
+  endif
+
+  tracing_option_string = 'auto'
+  if get_option('tracing').enabled()
+    tracing_option_string = 'enabled'
+  elif get_option('tracing').disabled()
+    tracing_option_string = 'disabled'
+  endif
+
+  traje = subproject(
+    'traje',
+    default_options: [
+      'tests=' + tests_option_string,
+      'tracing=' + tracing_option_string,
+    ],
+  )
+  if not get_option('tracing').disabled()
+    traje_dep = traje.get_variable('traje_dep')
+    traje_args = ['-DTRAJE_ENABLED']
+  else
+    traje_dep = traje.get_variable('traje_stub_dep')
+    traje_args = []
+  endif
 endif
 
 if not get_option('tests').disabled()

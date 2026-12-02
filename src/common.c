@@ -33,6 +33,7 @@ puglStrerror(const PuglStatus status)
   case PUGL_CREATE_CONTEXT_FAILED: return "Failed to create drawing context";
   case PUGL_UNSUPPORTED:           return "Unsupported operation";
   case PUGL_NO_MEMORY:             return "Failed to allocate memory";
+  case PUGL_CONNECT_FAILED:        return "Failed to connect to display";
   }
   // clang-format on
 
@@ -43,15 +44,20 @@ PuglWorld*
 puglNewWorld(PuglWorldType type, PuglWorldFlags flags)
 {
   PuglWorld* world = (PuglWorld*)calloc(1, sizeof(PuglWorld));
-  if (!world || !(world->impl = puglInitWorldInternals(type, flags)) ||
+  if (!world || !(world->impl = puglAllocWorldInternals()) ||
       puglSetString(&world->strings[PUGL_CLASS_NAME], "Pugl")) {
     free(world);
     return NULL;
   }
 
-  world->startTime = puglGetTime(world);
-  world->type      = type;
+  world->type = type;
+  if (puglInitWorldInternals(world, flags)) {
+    free(world->impl);
+    free(world);
+    return NULL;
+  }
 
+  world->startTime = puglGetTime(world);
   return world;
 }
 
@@ -113,7 +119,7 @@ puglSetDefaultHints(PuglView* const view)
   view->hints[PUGL_RED_BITS]              = 8;
   view->hints[PUGL_GREEN_BITS]            = 8;
   view->hints[PUGL_BLUE_BITS]             = 8;
-  view->hints[PUGL_ALPHA_BITS]            = 8;
+  view->hints[PUGL_ALPHA_BITS]            = 0;
   view->hints[PUGL_DEPTH_BITS]            = 0;
   view->hints[PUGL_STENCIL_BITS]          = 0;
   view->hints[PUGL_SAMPLE_BUFFERS]        = PUGL_DONT_CARE;
@@ -125,6 +131,7 @@ puglSetDefaultHints(PuglView* const view)
   view->hints[PUGL_REFRESH_RATE]          = PUGL_DONT_CARE;
   view->hints[PUGL_VIEW_TYPE]             = PUGL_DONT_CARE;
   view->hints[PUGL_ACCEPT_DROP]           = PUGL_DONT_CARE;
+  view->hints[PUGL_CONTINUOUS]            = PUGL_FALSE;
 
   for (unsigned i = 0U; i < PUGL_NUM_POSITION_HINTS; ++i) {
     view->positionHints[i].x = INT16_MIN;
@@ -135,6 +142,22 @@ puglSetDefaultHints(PuglView* const view)
     view->sizeHints[i].width  = 0U;
     view->sizeHints[i].height = 0U;
   }
+}
+
+PuglStatus
+puglUpdate(PuglWorld* const world, const double timeout)
+{
+  const PuglWorldState startState = world->state;
+  if (startState == PUGL_WORLD_IDLE) {
+    world->state = PUGL_WORLD_UPDATING;
+  } else if (startState != PUGL_WORLD_RECURSING) {
+    return PUGL_BAD_CALL;
+  }
+
+  const PuglStatus st = puglUpdateWorld(world, timeout);
+
+  world->state = startState;
+  return st;
 }
 
 PuglView*
@@ -247,18 +270,10 @@ puglSetEventFunc(PuglView* view, PuglEventFunc eventFunc)
 PuglStatus
 puglSetViewHint(PuglView* view, PuglViewHint hint, int value)
 {
-  if (value == PUGL_DONT_CARE) {
-    switch (hint) {
-    case PUGL_CONTEXT_API:
-    case PUGL_CONTEXT_VERSION_MAJOR:
-    case PUGL_CONTEXT_VERSION_MINOR:
-    case PUGL_CONTEXT_PROFILE:
-    case PUGL_CONTEXT_DEBUG:
-    case PUGL_SWAP_INTERVAL:
-      return PUGL_BAD_PARAMETER;
-    default:
-      break;
-    }
+  if (value == PUGL_DONT_CARE &&
+      ((hint >= PUGL_CONTEXT_API && hint <= PUGL_CONTEXT_DEBUG) ||
+       hint == PUGL_SWAP_INTERVAL)) {
+    return PUGL_BAD_PARAMETER;
   }
 
   if ((unsigned)hint < PUGL_NUM_VIEW_HINTS) {
@@ -272,11 +287,12 @@ puglSetViewHint(PuglView* view, PuglViewHint hint, int value)
 int
 puglGetViewHint(const PuglView* view, PuglViewHint hint)
 {
-  if ((unsigned)hint < PUGL_NUM_VIEW_HINTS) {
-    return view->hints[hint];
+  if ((unsigned)hint >= PUGL_NUM_VIEW_HINTS) {
+    return PUGL_DONT_CARE;
   }
 
-  return PUGL_DONT_CARE;
+  const int fetched = puglFetchViewHint(view, hint);
+  return (fetched > PUGL_DONT_CARE) ? fetched : view->hints[hint];
 }
 
 PuglStatus
@@ -330,7 +346,8 @@ puglSetPositionHint(PuglView* const        view,
                     const int              x,
                     const int              y)
 {
-  if (view->world->state == PUGL_WORLD_EXPOSING) {
+  if (view->stage == PUGL_VIEW_STAGE_CONFIGURING ||
+      view->world->state == PUGL_WORLD_EXPOSING) {
     return PUGL_BAD_CALL;
   }
 
@@ -349,13 +366,17 @@ puglSetPositionHint(PuglView* const        view,
 PuglArea
 puglGetSizeHint(const PuglView* const view, const PuglSizeHint hint)
 {
-  if (hint == PUGL_CURRENT_SIZE && view->lastConfigure.type == PUGL_CONFIGURE) {
+  if (hint != PUGL_CURRENT_SIZE) {
+    return view->sizeHints[hint];
+  }
+
+  if (view->lastConfigure.type == PUGL_CONFIGURE) {
     const PuglArea area = {view->lastConfigure.width,
                            view->lastConfigure.height};
     return area;
   }
 
-  return view->sizeHints[hint];
+  return view->sizeHints[PUGL_DEFAULT_SIZE];
 }
 
 PuglStatus
@@ -371,6 +392,11 @@ puglSetSizeHint(PuglView* const    view,
                 const unsigned     width,
                 const unsigned     height)
 {
+  if (view->stage == PUGL_VIEW_STAGE_CONFIGURING ||
+      view->world->state == PUGL_WORLD_EXPOSING) {
+    return PUGL_BAD_CALL;
+  }
+
   const PuglStatus st = puglStoreSizeHint(view, hint, width, height);
 
   return st                            ? st

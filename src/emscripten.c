@@ -891,7 +891,7 @@ puglGetBrowserDimension(const char* const name)
 static PuglStatus
 puglDispatchConfigure(PuglView* const view, const PuglViewStyleFlags style)
 {
-  const PuglArea  size  = puglGetInitialSize(view);
+  const PuglArea  size  = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
   const PuglPoint point = puglGetInitialPosition(view, size);
   PuglEvent       event = {0};
 
@@ -901,11 +901,11 @@ puglDispatchConfigure(PuglView* const view, const PuglViewStyleFlags style)
   event.configure.y      = point.y;
   event.configure.width  = size.width;
   event.configure.height = size.height;
+  event.configure.scale  = puglGetScaleFactor(view);
   event.configure.style  = style;
 
   return puglDispatchEvent(view, &event);
 }
-
 
 static PuglStatus
 puglDispatchStyleConfigure(PuglView* const view,
@@ -915,7 +915,7 @@ puglDispatchStyleConfigure(PuglView* const view,
   if (view->lastConfigure.type == PUGL_CONFIGURE) {
     event.configure = view->lastConfigure;
   } else {
-    const PuglArea  size  = puglGetInitialSize(view);
+    const PuglArea  size  = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
     const PuglPoint point = puglGetInitialPosition(view, size);
     event.configure.x      = point.x;
     event.configure.y      = point.y;
@@ -925,6 +925,7 @@ puglDispatchStyleConfigure(PuglView* const view,
 
   event.configure.type  = PUGL_CONFIGURE;
   event.configure.flags = 0U;
+  event.configure.scale = puglGetScaleFactor(view);
   event.configure.style = style;
   return puglDispatchEvent(view, &event);
 }
@@ -948,14 +949,6 @@ puglEmscriptenFullscreenChanged(const uintptr_t token, const int fullscreen)
   if (newStyle != oldStyle) {
     (void)puglDispatchStyleConfigure(view, newStyle);
   }
-}
-
-static PuglArea
-puglCurrentArea(const PuglView* const view)
-{
-  return view->lastConfigure.type == PUGL_CONFIGURE
-           ? (PuglArea){view->lastConfigure.width, view->lastConfigure.height}
-           : puglGetInitialSize(view);
 }
 
 static void
@@ -983,22 +976,25 @@ puglMergeExpose(PuglExposeEvent* const       pending,
 }
 
 PuglWorldInternals*
-puglInitWorldInternals(const PuglWorldType type, const PuglWorldFlags flags)
+puglAllocWorldInternals(void)
 {
-  (void)type;
+  return (PuglWorldInternals*)calloc(1U, sizeof(PuglWorldInternals));
+}
+
+PuglStatus
+puglInitWorldInternals(PuglWorld* const world, const PuglWorldFlags flags)
+{
   (void)flags;
 
-  PuglWorldInternals* const impl =
-    (PuglWorldInternals*)calloc(1U, sizeof(PuglWorldInternals));
-  if (impl) {
-    impl->nextViewId  = 1U;
-    impl->scaleFactor = emscripten_get_device_pixel_ratio();
-    if (impl->scaleFactor <= 0.0) {
-      impl->scaleFactor = 1.0;
-    }
+  PuglWorldInternals* const impl = world->impl;
+
+  impl->nextViewId  = 1U;
+  impl->scaleFactor = emscripten_get_device_pixel_ratio();
+  if (impl->scaleFactor <= 0.0) {
+    impl->scaleFactor = 1.0;
   }
 
-  return impl;
+  return PUGL_SUCCESS;
 }
 
 void
@@ -1013,6 +1009,19 @@ void*
 puglGetNativeWorld(PuglWorld* const world)
 {
   return world ? world->impl : NULL;
+}
+
+double
+puglGetWorldScaleFactor(const PuglWorld* const world,
+                        const PuglNativeView   parent,
+                        const PuglPoint        position)
+{
+  (void)parent;
+  (void)position;
+
+  // The device pixel ratio is the same for every element in a document
+  const double ratio = emscripten_get_device_pixel_ratio();
+  return ratio > 0.0 ? ratio : world->impl->scaleFactor;
 }
 
 PuglInternals*
@@ -1036,6 +1045,14 @@ puglFreeViewInternals(PuglView* const view)
     puglEmscriptenFreeInput(view);
     free(view->impl);
   }
+}
+
+int
+puglFetchViewHint(const PuglView* const view, const PuglViewHint hint)
+{
+  (void)view;
+  (void)hint;
+  return PUGL_DONT_CARE;
 }
 
 PuglPoint
@@ -1091,11 +1108,12 @@ puglRealize(PuglView* const view)
     return st;
   }
 
-  if ((st = view->backend->configure(view))) {
+  if ((st = view->backend->attach(view))) {
+    view->backend->detach(view);
     return st;
   }
 
-  const PuglArea  size = puglGetInitialSize(view);
+  const PuglArea  size = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
   const PuglPoint pos  = puglGetInitialPosition(view, size);
 
   impl->id = puglNextDomViewId++;
@@ -1109,6 +1127,7 @@ puglRealize(PuglView* const view)
            impl->id);
 
   if (!puglCreateDomView(view, pos, size)) {
+    view->backend->detach(view);
     impl->id = 0U;
     return PUGL_REALIZE_FAILED;
   }
@@ -1116,12 +1135,14 @@ puglRealize(PuglView* const view)
   if ((st = puglApplySizeHint(view, PUGL_MIN_SIZE)) ||
       (st = puglApplySizeHint(view, PUGL_MAX_SIZE)) ||
       (st = puglApplySizeHint(view, PUGL_FIXED_ASPECT))) {
+    view->backend->detach(view);
     puglDestroyDomView(impl->id);
     impl->id = 0U;
     return st;
   }
 
   if ((st = view->backend->create(view))) {
+    view->backend->detach(view);
     puglDestroyDomView(impl->id);
     impl->id = 0U;
     return st;
@@ -1129,6 +1150,7 @@ puglRealize(PuglView* const view)
 
   if ((st = puglEmscriptenRegisterInput(view))) {
     view->backend->destroy(view);
+    view->backend->detach(view);
     puglDestroyDomView(impl->id);
     impl->id = 0U;
     return st;
@@ -1137,6 +1159,7 @@ puglRealize(PuglView* const view)
   if (!puglBrowserInstallFullscreen(impl->canvasSelector, (uintptr_t)view)) {
     puglEmscriptenUnregisterInput(view);
     view->backend->destroy(view);
+    view->backend->detach(view);
     puglDestroyDomView(impl->id);
     impl->id = 0U;
     return PUGL_REGISTRATION_FAILED;
@@ -1146,6 +1169,7 @@ puglRealize(PuglView* const view)
     puglBrowserUninstallFullscreen(impl->canvasSelector);
     puglEmscriptenUnregisterInput(view);
     view->backend->destroy(view);
+    view->backend->detach(view);
     puglDestroyDomView(impl->id);
     impl->id = 0U;
     return st;
@@ -1157,6 +1181,7 @@ puglRealize(PuglView* const view)
     puglBrowserUninstallFullscreen(impl->canvasSelector);
     puglEmscriptenUnregisterInput(view);
     view->backend->destroy(view);
+    view->backend->detach(view);
     puglDestroyDomView(impl->id);
     impl->id = 0U;
   }
@@ -1180,6 +1205,7 @@ puglUnrealize(PuglView* const view)
   puglBrowserUninstallFullscreen(impl->canvasSelector);
   puglEmscriptenUnregisterInput(view);
   view->backend->destroy(view);
+  view->backend->detach(view);
   puglDestroyDomView(id);
 
   impl->id                = 0U;
@@ -1422,31 +1448,78 @@ puglSendEvent(PuglView* const view, const PuglEvent* const event)
   return PUGL_UNSUPPORTED;
 }
 
-PuglStatus
-puglUpdate(PuglWorld* const world, const double timeout)
+static bool
+puglIsExposable(const PuglView* const view)
 {
-  (void)timeout;
+  return view && view->impl->id && view->impl->mapped;
+}
 
-  if (!world) {
-    return PUGL_BAD_PARAMETER;
+/// Expose the pending damage of a view (in the EXPOSING world state)
+static PuglStatus
+puglExposeView(PuglView* const view)
+{
+  PuglInternals* const impl = view->impl;
+
+  if (view->hints[PUGL_CONTINUOUS]) {
+    const PuglArea        size = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
+    const PuglExposeEvent all  = {
+      PUGL_EXPOSE, 0U, 0, 0, size.width, size.height};
+
+    puglMergeExpose(&impl->pendingExpose.expose, &all);
   }
 
-  const PuglWorldState oldState = world->state;
-  world->state                  = PUGL_WORLD_UPDATING;
-  PuglStatus st                 = PUGL_SUCCESS;
+  if (impl->pendingExpose.type != PUGL_EXPOSE ||
+      view->stage != PUGL_VIEW_STAGE_CONFIGURED) {
+    return PUGL_SUCCESS;
+  }
 
-  for (size_t i = 0U; i < world->numViews && !st; ++i) {
+  const PuglStatus blankSt = puglDispatchSimpleEvent(view, PUGL_BLANK);
+  if (view->stage != PUGL_VIEW_STAGE_BLANKED) {
+    return blankSt; // Failed to enter the drawing context, keep the damage
+  }
+
+  // The browser tracks no damage region, so there is only one damage rectangle
+  const PuglExposeEvent bounds = impl->pendingExpose.expose;
+  const PuglEvent       damage = {.damage = {PUGL_DAMAGE,
+                                             0U,
+                                             bounds.x,
+                                             bounds.y,
+                                             bounds.width,
+                                             bounds.height}};
+
+  memset(&impl->pendingExpose, 0, sizeof(impl->pendingExpose));
+  puglDispatchEvent(view, &damage);
+
+  // Dispatch expose for the bounding box of all damage
+  const PuglEvent expose = {.expose = bounds};
+  puglDispatchEvent(view, &expose);
+
+  const PuglStatus flushSt = puglDispatchSimpleEvent(view, PUGL_FLUSH);
+  return blankSt ? blankSt : flushSt;
+}
+
+PuglStatus
+puglUpdateWorld(PuglWorld* const world, const double timeout)
+{
+  (void)timeout; // Never block the browser main thread
+
+  // Send update events so the application can trigger redraws
+  for (size_t i = 0U; i < world->numViews; ++i) {
     PuglView* const view = world->views[i];
-    if (!view || !view->impl->id || !view->impl->mapped) {
-      continue;
+    if (puglIsExposable(view)) {
+      puglDispatchSimpleEvent(view, PUGL_UPDATE);
     }
+  }
 
-    st = puglDispatchSimpleEvent(view, PUGL_UPDATE);
-    if (!st && view->impl->pendingExpose.type == PUGL_EXPOSE &&
-        view->stage == PUGL_VIEW_STAGE_CONFIGURED) {
-      const PuglEvent expose = view->impl->pendingExpose;
-      memset(&view->impl->pendingExpose, 0, sizeof(view->impl->pendingExpose));
-      st = puglDispatchEvent(view, &expose);
+  // Expose any dirty views
+  PuglStatus           st       = PUGL_SUCCESS;
+  const PuglWorldState oldState = world->state;
+  world->state                  = PUGL_WORLD_EXPOSING;
+  for (size_t i = 0U; i < world->numViews; ++i) {
+    PuglView* const view = world->views[i];
+    if (puglIsExposable(view)) {
+      const PuglStatus viewSt = puglExposeView(view);
+      st                      = st ? st : viewSt;
     }
   }
 
@@ -1454,21 +1527,30 @@ puglUpdate(PuglWorld* const world, const double timeout)
   return st;
 }
 
+PuglNanoseconds
+puglGetNanoseconds(const PuglWorld* const world)
+{
+  (void)world;
+
+  // Monotonic milliseconds since the page's time origin (performance.now())
+  return (PuglNanoseconds)(emscripten_get_now() * 1e6);
+}
+
 double
 puglGetTime(const PuglWorld* const world)
 {
-  const double now = emscripten_get_now() / 1000.0;
+  const double now = (double)puglGetNanoseconds(world) / 1e9;
   return world ? now - world->startTime : now;
 }
 
 PuglStatus
 puglObscureView(PuglView* const view)
 {
-  if (!view || !view->impl->id) {
+  if (!view) {
     return PUGL_BAD_PARAMETER;
   }
 
-  const PuglArea size = puglCurrentArea(view);
+  const PuglArea size = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
   return puglObscureRegion(view, 0, 0, size.width, size.height);
 }
 
@@ -1479,16 +1561,21 @@ puglObscureRegion(PuglView* const view,
                   const unsigned  width,
                   const unsigned  height)
 {
-  if (!view || !view->impl->id || !puglIsValidPosition(x, y) ||
+  if (!view) {
+    return PUGL_BAD_PARAMETER;
+  }
+
+  const PuglStatus st = puglPreObscureRegion(view, x, y, width, height);
+  if (st) {
+    return st;
+  }
+
+  if (!view->impl->id || !puglIsValidPosition(x, y) ||
       !puglIsValidSize(width, height)) {
     return PUGL_BAD_PARAMETER;
   }
 
-  if (view->world->state == PUGL_WORLD_EXPOSING) {
-    return PUGL_BAD_CALL;
-  }
-
-  const PuglArea area = puglCurrentArea(view);
+  const PuglArea area = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
   const int64_t left64 = x < 0 ? 0 : x;
   const int64_t top64 = y < 0 ? 0 : y;
   const int64_t right64 = (int64_t)x + (int64_t)width;
@@ -1545,8 +1632,7 @@ puglApplyViewString(PuglView* const      view,
 double
 puglGetScaleFactor(const PuglView* const view)
 {
-  const double ratio = emscripten_get_device_pixel_ratio();
-  return ratio > 0.0 ? ratio : view->world->impl->scaleFactor;
+  return puglGetWorldScaleFactor(view->world, view->parent, (PuglPoint){0, 0});
 }
 
 PuglStatus
@@ -1580,6 +1666,7 @@ puglSetWindowSize(PuglView* const view,
     event.configure        = view->lastConfigure;
     event.configure.width  = (PuglSpan)width;
     event.configure.height = (PuglSpan)height;
+    event.configure.scale  = puglGetScaleFactor(view);
     const PuglStatus st    = puglDispatchEvent(view, &event);
     return st ? st : puglObscureView(view);
   }

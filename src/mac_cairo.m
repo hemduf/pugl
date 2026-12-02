@@ -1,17 +1,27 @@
-// Copyright 2019-2022 David Robillard <d@drobilla.net>
+// Copyright 2019-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
-#include "internal.h"
+#include "attributes.h"
 #include "mac.h"
 #include "stub.h"
+#include "types.h"
 
 #include <pugl/cairo.h>
+#include <pugl/pugl.h>
 
 #include <cairo-quartz.h>
+#include <cairo.h>
 
-#import <Cocoa/Cocoa.h>
+#import <AppKit/NSGraphicsContext.h>
+#import <AppKit/NSScreen.h>
+#import <AppKit/NSView.h>
+#import <Foundation/NSGeometry.h>
+#import <objc/NSObjCRuntime.h>
+#import <objc/objc.h>
 
 #include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
 
 @interface PuglCairoView : NSView
 @end
@@ -21,6 +31,11 @@
   PuglView*        puglview;
   cairo_surface_t* surface;
   cairo_t*         cr;
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent*)event
+{
+  return YES;
 }
 
 - (id)initWithFrame:(NSRect)frame
@@ -41,7 +56,19 @@
 - (void)drawRect:(NSRect)rect
 {
   PuglWrapperView* wrapper = (PuglWrapperView*)[self superview];
-  [wrapper dispatchExpose:rect];
+  const NSRect*    rects   = NULL;
+  NSInteger        count   = 0;
+  [self getRectsBeingDrawn:&rects count:&count];
+  if (count) {
+    [wrapper dispatchBlank];
+
+    for (NSInteger i = 0; i < count; ++i) {
+      [wrapper dispatchExpose:rects[i] type:PUGL_DAMAGE];
+    }
+
+    [wrapper dispatchExpose:rect type:PUGL_EXPOSE];
+    [wrapper dispatchFlush];
+  }
 }
 
 @end
@@ -53,9 +80,11 @@ puglMacCairoCreate(PuglView* view)
   PuglCairoView* drawView = [PuglCairoView alloc];
 
   drawView->puglview = view;
-  [drawView initWithFrame:[impl->wrapperView bounds]];
+  drawView           = [drawView initWithFrame:[impl->wrapperView bounds]];
   if (view->hints[PUGL_RESIZABLE]) {
-    [drawView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [drawView
+      setAutoresizingMask:(NSAutoresizingMaskOptions)(NSViewWidthSizable |
+                                                      NSViewHeightSizable)];
   } else {
     [drawView setAutoresizingMask:NSViewNotSizable];
   }
@@ -76,7 +105,7 @@ puglMacCairoDestroy(PuglView* view)
 }
 
 static PuglStatus
-puglMacCairoEnter(PuglView* view, const PuglExposeEvent* expose)
+puglMacCairoEnter(PuglView* view, const bool expose)
 {
   PuglCairoView* const drawView = (PuglCairoView*)view->impl->drawView;
   if (!expose) {
@@ -86,9 +115,15 @@ puglMacCairoEnter(PuglView* view, const PuglExposeEvent* expose)
   assert(!drawView->surface);
   assert(!drawView->cr);
 
-  const double scale = 1.0 / [[NSScreen mainScreen] backingScaleFactor];
+  const NSScreen* const screen = view->impl->window
+                                   ? [view->impl->window screen]
+                                 : [view->impl->wrapperView window]
+                                   ? [[view->impl->wrapperView window] screen]
+                                   : [NSScreen mainScreen];
+
+  const double scale = 1.0 / [screen backingScaleFactor];
   CGContextRef context =
-    (CGContextRef)[[NSGraphicsContext currentContext] graphicsPort];
+    (CGContextRef)[[NSGraphicsContext currentContext] CGContext];
 
   const CGSize sizePx = {(CGFloat)view->lastConfigure.width,
                          (CGFloat)view->lastConfigure.height};
@@ -106,7 +141,17 @@ puglMacCairoEnter(PuglView* view, const PuglExposeEvent* expose)
 }
 
 static PuglStatus
-puglMacCairoLeave(PuglView* view, const PuglExposeEvent* expose)
+puglMacCairoDamage(PuglView* view, const PuglDamageEvent* PUGL_UNUSED(damage))
+{
+  PuglCairoView* const drawView = (PuglCairoView*)view->impl->drawView;
+
+  cairo_reset_clip(drawView->cr);
+
+  return PUGL_SUCCESS;
+}
+
+static PuglStatus
+puglMacCairoLeave(PuglView* view, const bool expose)
 {
   PuglCairoView* const drawView = (PuglCairoView*)view->impl->drawView;
   if (!expose) {
@@ -137,10 +182,12 @@ puglMacCairoGetContext(PuglView* view)
 const PuglBackend*
 puglCairoBackend(void)
 {
-  static const PuglBackend backend = {puglStubConfigure,
+  static const PuglBackend backend = {puglStubAttach,
+                                      puglStubDetach,
                                       puglMacCairoCreate,
                                       puglMacCairoDestroy,
                                       puglMacCairoEnter,
+                                      puglMacCairoDamage,
                                       puglMacCairoLeave,
                                       puglMacCairoGetContext};
 

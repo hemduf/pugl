@@ -176,8 +176,17 @@ using ConfigureEvent = Event<PUGL_CONFIGURE, PuglConfigureEvent>;
 /// @copydoc PuglUpdateEvent
 using UpdateEvent = Event<PUGL_UPDATE, PuglUpdateEvent>;
 
+/// @copydoc PuglBlankEvent
+using BlankEvent = Event<PUGL_BLANK, PuglBlankEvent>;
+
+/// @copydoc PuglDamageEvent
+using DamageEvent = Event<PUGL_DAMAGE, PuglDamageEvent>;
+
 /// @copydoc PuglExposeEvent
 using ExposeEvent = Event<PUGL_EXPOSE, PuglExposeEvent>;
+
+/// @copydoc PuglFlushEvent
+using FlushEvent = Event<PUGL_FLUSH, PuglFlushEvent>;
 
 /// @copydoc PuglCloseEvent
 using CloseEvent = Event<PUGL_CLOSE, PuglCloseEvent>;
@@ -273,9 +282,11 @@ enum class Status {
   createContextFailed, ///< @copydoc PUGL_CREATE_CONTEXT_FAILED
   unsupported,         ///< @copydoc PUGL_UNSUPPORTED
   noMemory,            ///< @copydoc PUGL_NO_MEMORY
+  connectFailed,       ///< @copydoc PUGL_CONNECT_FAILED
 };
 
-static_assert(static_cast<Status>(PUGL_UNSUPPORTED) == Status::unsupported);
+static_assert(static_cast<Status>(PUGL_CONNECT_FAILED) ==
+              Status::connectFailed);
 
 /// @copydoc puglStrerror
 inline const char*
@@ -283,6 +294,18 @@ strerror(const Status status) noexcept
 {
   return puglStrerror(static_cast<PuglStatus>(status));
 }
+
+/**
+   @}
+   @defgroup pugl_cpp_native Native Types
+   @{
+*/
+
+/// @copydoc PuglNativeWorld
+using NativeWorld = PuglNativeWorld;
+
+/// @copydoc PuglNativeView
+using NativeView = PuglNativeView;
 
 /**
    @}
@@ -387,13 +410,19 @@ public:
   }
 
   /// @copydoc puglGetNativeWorld
-  void* nativeWorld() noexcept { return puglGetNativeWorld(cobj()); }
+  NativeWorld nativeWorld() noexcept { return puglGetNativeWorld(cobj()); }
 
   /// @copydoc puglSetWorldString
   Status setString(StringHint key, const char* const value) noexcept
   {
     return static_cast<Status>(
       puglSetWorldString(cobj(), static_cast<PuglStringHint>(key), value));
+  }
+
+  /// @copydoc puglGetWorldScaleFactor
+  double getScaleFactor(NativeView parent, Point position) noexcept
+  {
+    return puglGetWorldScaleFactor(cobj(), parent, position);
   }
 
   /// @copydoc puglGetWorldString
@@ -420,9 +449,6 @@ public:
 
 /// @copydoc PuglBackend
 using Backend = PuglBackend;
-
-/// @copydoc PuglNativeView
-using NativeView = PuglNativeView;
 
 /// @copydoc PuglPositionHint
 enum class PositionHint {
@@ -463,9 +489,11 @@ enum class ViewHint {
   refreshRate,         ///< @copydoc PUGL_REFRESH_RATE
   viewType,            ///< @copydoc PUGL_VIEW_TYPE
   darkFrame,           ///< @copydoc PUGL_DARK_FRAME
+  acceptDrop,          ///< @copydoc PUGL_ACCEPT_DROP
+  continuous,          ///< @copydoc PUGL_CONTINUOUS
 };
 
-static_assert(static_cast<ViewHint>(PUGL_DARK_FRAME) == ViewHint::darkFrame);
+static_assert(static_cast<ViewHint>(PUGL_CONTINUOUS) == ViewHint::continuous);
 
 /// @copydoc PuglViewHintValue
 using ViewHintValue = PuglViewHintValue;
@@ -951,8 +979,14 @@ private:
       return target.onEvent(ConfigureEvent{event->configure});
     case PUGL_UPDATE:
       return target.onEvent(UpdateEvent{event->any});
+    case PUGL_BLANK:
+      return target.onEvent(BlankEvent{event->any});
+    case PUGL_DAMAGE:
+      return target.onEvent(DamageEvent{event->damage});
     case PUGL_EXPOSE:
       return target.onEvent(ExposeEvent{event->expose});
+    case PUGL_FLUSH:
+      return target.onEvent(FlushEvent{event->any});
     case PUGL_CLOSE:
       return target.onEvent(CloseEvent{event->any});
     case PUGL_FOCUS_IN:

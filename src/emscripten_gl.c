@@ -3,6 +3,7 @@
 
 #include "attributes.h"
 #include "emscripten_platform.h"
+#include "stub.h"
 #include "types.h"
 
 #include <pugl/gl.h>
@@ -44,7 +45,7 @@ puglEmscriptenGlVersion(const PuglView* const view, int* const webglVersion)
 }
 
 static PuglStatus
-puglEmscriptenGlConfigure(PuglView* const view)
+puglEmscriptenGlAttach(PuglView* const view)
 {
   if (!view || !view->impl) {
     return PUGL_BAD_PARAMETER;
@@ -162,8 +163,7 @@ puglEmscriptenGlDestroy(PuglView* const view)
 }
 
 PUGL_WARN_UNUSED_RESULT static PuglStatus
-puglEmscriptenGlEnter(PuglView* const view,
-                      const PuglExposeEvent* const PUGL_UNUSED(expose))
+puglEmscriptenGlEnter(PuglView* const view, const bool PUGL_UNUSED(expose))
 {
   PuglEmscriptenGlSurface* const surface =
     view && view->impl ? (PuglEmscriptenGlSurface*)view->impl->surface : NULL;
@@ -176,8 +176,7 @@ puglEmscriptenGlEnter(PuglView* const view,
 }
 
 PUGL_WARN_UNUSED_RESULT static PuglStatus
-puglEmscriptenGlLeave(PuglView* const view,
-                      const PuglExposeEvent* const PUGL_UNUSED(expose))
+puglEmscriptenGlLeave(PuglView* const view, const bool PUGL_UNUSED(expose))
 {
   PuglEmscriptenGlSurface* const surface =
     view && view->impl ? (PuglEmscriptenGlSurface*)view->impl->surface : NULL;
@@ -217,24 +216,26 @@ puglGetProcAddress(const char* const name)
 PuglStatus
 puglEnterContext(PuglView* const view)
 {
-  return view && view->backend ? view->backend->enter(view, NULL)
+  return view && view->backend ? view->backend->enter(view, false)
                                : PUGL_BAD_PARAMETER;
 }
 
 PuglStatus
 puglLeaveContext(PuglView* const view)
 {
-  return view && view->backend ? view->backend->leave(view, NULL)
+  return view && view->backend ? view->backend->leave(view, false)
                                : PUGL_BAD_PARAMETER;
 }
 
 const PuglBackend*
 puglGlBackend(void)
 {
-  static const PuglBackend backend = {puglEmscriptenGlConfigure,
+  static const PuglBackend backend = {puglEmscriptenGlAttach,
+                                      puglStubDetach,
                                       puglEmscriptenGlCreate,
                                       puglEmscriptenGlDestroy,
                                       puglEmscriptenGlEnter,
+                                      puglStubDamage,
                                       puglEmscriptenGlLeave,
                                       puglEmscriptenGlGetContext};
 

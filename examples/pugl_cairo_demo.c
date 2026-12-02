@@ -1,8 +1,10 @@
-// Copyright 2012-2025 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 #include <puglutil/demo_utils.h>
+#include <puglutil/strings.h>
 #include <puglutil/test_utils.h>
+#include <traje/traje.h>
 
 #include <pugl/cairo.h>
 #include <pugl/pugl.h>
@@ -23,12 +25,16 @@ static const double turn_duration = 1.0; // Duration of a full button turn (s)
 
 typedef struct {
   PuglWorld*      world;
+  PuglView*       view;
   PuglTestOptions opts;
+  TrajeTracer*    tracer;
   double          currentMouseX;
   double          currentMouseY;
   double          lastDrawnMouseX;
   double          lastDrawnMouseY;
-  double          lastDrawTime;
+  double          lastUpdateTime;
+  double          lastBlankTime;
+  double          lastFlushTime;
   unsigned        framesDrawn;
   int             quit;
   bool            entered;
@@ -77,7 +83,8 @@ roundedBox(cairo_t* cr, double x, double y, double w, double h)
   static const double radius  = 10;
   static const double degrees = 3.14159265 / 180.0;
 
-  cairo_new_sub_path(cr);
+  cairo_move_to(cr, x + w - radius, y); // Start a new sub-path
+
   cairo_arc(cr, x + w - radius, y + radius, radius, -90 * degrees, 0 * degrees);
 
   cairo_arc(
@@ -140,8 +147,8 @@ obscureButton(PuglView* view, const ViewScale scale, const Button* button)
   puglObscureRegion(view,
                     (int)((button->x - (span / 2.0)) * scale.x),
                     (int)((button->y - (span / 2.0)) * scale.y),
-                    (unsigned)ceil(span * scale.x),
-                    (unsigned)ceil(span * scale.y));
+                    (unsigned)((span * scale.x) + 1.0),
+                    (unsigned)((span * scale.y) + 1.0));
 }
 
 static void
@@ -171,19 +178,33 @@ obscureAllButtons(PuglView* view)
 }
 
 static void
-onDisplay(PuglTestApp* app, PuglView* view, const PuglExposeEvent* event)
+onDamage(PuglTestApp* app, PuglView* view, const PuglDamageEvent* event)
 {
+  (void)app;
+
   cairo_t* cr = (cairo_t*)puglGetContext(view);
 
+  // Add damaged rectangle to clip region
   cairo_rectangle(cr, event->x, event->y, event->width, event->height);
-  cairo_clip_preserve(cr);
+}
 
-  // Draw background
+static void
+onExpose(PuglTestApp* app, PuglView* view, const PuglExposeEvent* event)
+{
+  (void)event;
+
+  const double startTime = puglGetTime(app->world);
+
+  cairo_t* cr = (cairo_t*)puglGetContext(view);
+
+  // Clip to damaged regions and draw background
+  cairo_clip(cr);
   if (app->entered) {
     cairo_set_source_rgb(cr, 0.1, 0.1, 0.1);
   } else {
     cairo_set_source_rgb(cr, 0, 0, 0);
   }
+  cairo_rectangle(cr, event->x, event->y, event->width, event->height);
   cairo_fill(cr);
 
   // Scale to view size
@@ -191,10 +212,14 @@ onDisplay(PuglTestApp* app, PuglView* view, const PuglExposeEvent* event)
   cairo_scale(cr, scale.x, scale.y);
 
   const double drawTime =
-    app->opts.continuous ? fmod(puglGetTime(app->world), loop_duration) : 0.0;
+    app->opts.continuous ? fmod(startTime, loop_duration) : 0.0;
 
-  // Draw button
+  // Draw buttons
   for (unsigned i = 0U; i < N_BUTTONS; ++i) {
+    cairo_select_font_face(cr,
+                           "sans-serif",
+                           (cairo_font_slant_t)(i % 3U),
+                           (cairo_font_weight_t)(i % 2U));
     buttonDraw(app, cr, &buttons[i], (double)i * turn_overlap, drawTime);
   }
 
@@ -228,10 +253,10 @@ obscureMouseCursor(PuglView* const view,
 {
   if (mouseX >= 0.0 && mouseY >= 0.0) {
     puglObscureRegion(view,
-                      (int)floor(mouseX - (10.0 * scale.x)),
-                      (int)floor(mouseY - (10.0 * scale.y)),
-                      (unsigned)ceil(20.0 * scale.x),
-                      (unsigned)ceil(20.0 * scale.y));
+                      (int)(mouseX - (10.0 * scale.x)),
+                      (int)(mouseY - (10.0 * scale.y)),
+                      (unsigned)((20.0 * scale.x) + 1.0),
+                      (unsigned)((20.0 * scale.y) + 1.0));
   }
 }
 
@@ -240,6 +265,7 @@ onEvent(PuglView* view, const PuglEvent* event)
 {
   PuglTestApp* app = (PuglTestApp*)puglGetHandle(view);
 
+  traje_begin(app->tracer, puglEventTypeName(event->type));
   printEvent(event, "Event: ", app->opts.verbose);
 
   const ViewScale scale = getScale(view);
@@ -265,9 +291,6 @@ onEvent(PuglView* view, const PuglEvent* event)
     app->currentMouseX = event->motion.x;
     app->currentMouseY = event->motion.y;
     obscureMouseCursor(view, scale, app->currentMouseX, app->currentMouseY);
-
-    app->lastDrawnMouseX = app->currentMouseX;
-    app->lastDrawnMouseY = app->currentMouseY;
     break;
   case PUGL_POINTER_IN:
     app->entered = true;
@@ -284,12 +307,23 @@ onEvent(PuglView* view, const PuglEvent* event)
   case PUGL_UPDATE:
     if (app->opts.continuous) {
       const double now = fmod(puglGetTime(app->world), loop_duration);
-      obscureUpdatedButtons(view, app->lastDrawTime, now);
-      app->lastDrawTime = now;
+      obscureUpdatedButtons(view, app->lastUpdateTime, now);
+      app->lastUpdateTime = now;
     }
     break;
+  case PUGL_BLANK:
+    app->lastBlankTime = puglGetTime(app->world);
+    break;
+  case PUGL_DAMAGE:
+    onDamage(app, view, &event->damage);
+    break;
   case PUGL_EXPOSE:
-    onDisplay(app, view, &event->expose);
+    onExpose(app, view, &event->expose);
+    break;
+  case PUGL_FLUSH:
+    app->lastFlushTime   = puglGetTime(app->world);
+    app->lastDrawnMouseX = app->currentMouseX;
+    app->lastDrawnMouseY = app->currentMouseY;
     break;
   case PUGL_CLOSE:
     onClose(view);
@@ -298,7 +332,22 @@ onEvent(PuglView* view, const PuglEvent* event)
     break;
   }
 
+  traje_end(app->tracer, puglEventTypeName(event->type));
   return PUGL_SUCCESS;
+}
+
+static double
+updateTimeout(const PuglTestApp* const app)
+{
+  if (!app->opts.sync) {
+    return 0.0; // VSync explicitly disabled, run as fast as possible
+  }
+
+  // Wait until we should probably start rendering the next frame
+  const int    rate         = puglGetViewHint(app->view, PUGL_REFRESH_RATE);
+  const double now          = puglGetTime(app->world);
+  const double drawDuration = app->lastFlushTime - app->lastBlankTime;
+  return (app->lastFlushTime + (1.0 / rate) - drawDuration) - now;
 }
 
 int
@@ -313,40 +362,47 @@ main(int argc, char** argv)
     return 1;
   }
 
+  app.tracer =
+    traje_tracer_new("pugl_cairo_demo", "main", "pugl_cairo_demo.json", 128);
+
   app.world = puglNewWorld(PUGL_PROGRAM, 0);
   resetMouse(&app);
   puglSetWorldString(app.world, PUGL_CLASS_NAME, "PuglCairoDemo");
 
-  PuglView* view = puglNewView(app.world);
+  app.view = puglNewView(app.world);
 
-  puglSetViewString(view, PUGL_WINDOW_TITLE, "Pugl Cairo Demo");
-  puglSetSizeHint(view, PUGL_DEFAULT_SIZE, 512, 512);
-  puglSetSizeHint(view, PUGL_MIN_SIZE, 256, 256);
-  puglSetSizeHint(view, PUGL_MAX_SIZE, 2048, 2048);
-  puglSetViewHint(view, PUGL_RESIZABLE, app.opts.resizable);
-  puglSetHandle(view, &app);
-  puglSetBackend(view, puglCairoBackend());
-  puglSetViewHint(view, PUGL_IGNORE_KEY_REPEAT, app.opts.ignoreKeyRepeat);
-  puglSetEventFunc(view, onEvent);
+  puglSetViewString(app.view, PUGL_WINDOW_TITLE, "Pugl Cairo Demo");
+  puglSetSizeHint(app.view, PUGL_DEFAULT_SIZE, 512, 512);
+  puglSetSizeHint(app.view, PUGL_MIN_SIZE, 256, 256);
+  puglSetSizeHint(app.view, PUGL_MAX_SIZE, 2048, 2048);
+  puglSetViewHint(app.view, PUGL_RESIZABLE, app.opts.resizable);
+  puglSetHandle(app.view, &app);
+  puglSetBackend(app.view, puglCairoBackend());
+  puglSetViewHint(app.view, PUGL_IGNORE_KEY_REPEAT, app.opts.ignoreKeyRepeat);
+  puglSetEventFunc(app.view, onEvent);
 
-  PuglStatus st = puglRealize(view);
+  PuglStatus st = puglShow(app.view, PUGL_SHOW_RAISE);
   if (st) {
-    return logError("Failed to create window (%s)\n", puglStrerror(st));
+    return logError("Failed to show view (%s)\n", puglStrerror(st));
   }
 
-  puglShow(view, PUGL_SHOW_RAISE);
-
-  PuglFpsPrinter fpsPrinter = {puglGetTime(app.world)};
-  const double   timeout    = app.opts.continuous ? (1 / 60.0) : -1.0;
+  PuglFpsPrinter fpsPrinter = {puglGetTime(app.world), 0U};
   while (!app.quit) {
+    traje_begin(app.tracer, "loop");
+
+    const double timeout = updateTimeout(&app);
     puglUpdate(app.world, timeout);
 
     if (app.opts.continuous) {
       puglPrintFps(puglGetTime(app.world), &fpsPrinter, &app.framesDrawn);
     }
+
+    traje_end(app.tracer, "loop");
+    traje_flush(app.tracer);
   }
 
-  puglFreeView(view);
+  puglFreeView(app.view);
   puglFreeWorld(app.world);
+  traje_tracer_free(app.tracer);
   return 0;
 }

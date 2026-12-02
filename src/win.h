@@ -24,6 +24,7 @@ struct PuglInternalsImpl {
   HWND            hwnd;
   HCURSOR         cursor;
   HDC             hdc;
+  HMONITOR        monitor;
   WINDOWPLACEMENT oldPlacement;
   PAINTSTRUCT     paint;
   PuglBlob        clipboard;
@@ -39,6 +40,7 @@ struct PuglInternalsImpl {
   bool            fullscreen;
   bool            dropOfferActive;
   bool            dropAccepted;
+  bool            activated;
 };
 
 PUGL_API PuglWinPFD
@@ -48,12 +50,15 @@ PUGL_WARN_UNUSED_RESULT PUGL_API PuglStatus
 puglWinCreateWindow(PuglView* view, const char* title, HWND* hwnd, HDC* hdc);
 
 PUGL_WARN_UNUSED_RESULT PUGL_API PuglStatus
-puglWinConfigure(PuglView* view);
+puglWinAttach(PuglView* view);
+
+PUGL_API void
+puglWinDetach(PuglView* view);
 
 PUGL_WARN_UNUSED_RESULT PUGL_API PuglStatus
-puglWinEnter(PuglView* view, const PuglExposeEvent* expose);
+puglWinEnter(PuglView* view, bool expose);
 
 PUGL_WARN_UNUSED_RESULT PUGL_API PuglStatus
-puglWinLeave(PuglView* view, const PuglExposeEvent* expose);
+puglWinLeave(PuglView* view, bool expose);
 
 #endif // PUGL_SRC_WIN_H

@@ -5,18 +5,28 @@
 #ifndef PUGL_SRC_MAC_H
 #define PUGL_SRC_MAC_H
 
+#include "types.h"
+
 #include <pugl/pugl.h>
 
-#import <Cocoa/Cocoa.h>
-
-#include <mach/mach_time.h>
+#import <AppKit/NSApplication.h>
+#import <AppKit/NSCursor.h>
+#import <AppKit/NSTextInputClient.h>
+#import <AppKit/NSView.h>
+#import <AppKit/NSWindow.h>
+#import <Foundation/NSArray.h>
+#import <Foundation/NSGeometry.h>
 
 #include <stdint.h>
 
 @interface PuglWrapperView : NSView<NSTextInputClient, NSDraggingDestination>
 
-- (void)dispatchExpose:(NSRect)rect;
+- (bool)isOpaque;
+- (void)dispatchBlank;
+- (void)dispatchExpose:(NSRect)rect type:(PuglEventType)type;
+- (void)dispatchFlush;
 - (void)setReshaped;
+- (void)screenDidChange:(NSNotification*)notification;
 
 // A subclass may preserve logical focus during a temporary responder handoff.
 // It must return NO when the view is hidden, detached, or its host loses focus.
@@ -28,9 +38,8 @@
 @end
 
 struct PuglWorldInternalsImpl {
-  NSApplication*            app;
-  NSAutoreleasePool*        autoreleasePool;
-  struct mach_timebase_info timebaseInfo;
+  NSApplication*     app;
+  NSAutoreleasePool* autoreleasePool;
 };
 
 struct PuglInternalsImpl {
@@ -40,6 +49,7 @@ struct PuglInternalsImpl {
   NSCursor*        cursor;
   PuglWindow*      window;
   NSMutableArray*  registeredDropTypes;
+  PuglWorldState   oldWorldState;
   uint32_t         mods;
   bool             mouseTracked;
 };

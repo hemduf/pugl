@@ -1,4 +1,4 @@
-// Copyright 2012-2022 David Robillard <d@drobilla.net>
+// Copyright 2012-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
 #ifndef PUGL_SRC_TYPES_H
@@ -21,6 +21,9 @@ typedef struct PuglInternalsImpl PuglInternals;
 /// View hints
 typedef int PuglHints[PUGL_NUM_VIEW_HINTS];
 
+/// Integer count of nanoseconds
+typedef int64_t PuglNanoseconds;
+
 /// Blob of arbitrary data
 typedef struct {
   void*  data; ///< Dynamically allocated data
@@ -39,7 +42,9 @@ typedef enum {
 typedef enum {
   PUGL_VIEW_STAGE_ALLOCATED,
   PUGL_VIEW_STAGE_REALIZED,
+  PUGL_VIEW_STAGE_CONFIGURING,
   PUGL_VIEW_STAGE_CONFIGURED,
+  PUGL_VIEW_STAGE_BLANKED,
 } PuglViewStage;
 
 /// Cross-platform view definition
@@ -78,8 +83,11 @@ typedef void PuglSurface;
 
 /// Graphics backend interface
 struct PuglBackendImpl {
-  /// Get visual information from display and setup view as necessary
-  PUGL_WARN_UNUSED_RESULT PuglStatus (*configure)(PuglView*);
+  /// Attach to display system
+  PUGL_WARN_UNUSED_RESULT PuglStatus (*attach)(PuglView*);
+
+  /// Detach from display system
+  void (*detach)(PuglView*);
 
   /// Create surface and drawing context
   PUGL_WARN_UNUSED_RESULT PuglStatus (*create)(PuglView*);
@@ -87,13 +95,15 @@ struct PuglBackendImpl {
   /// Destroy surface and drawing context
   void (*destroy)(PuglView*);
 
-  /// Enter drawing context, for drawing if expose is non-null
-  PUGL_WARN_UNUSED_RESULT PuglStatus (*enter)(PuglView*,
-                                              const PuglExposeEvent*);
+  /// Enter drawing context, for drawing if parameter is true
+  PUGL_WARN_UNUSED_RESULT PuglStatus (*enter)(PuglView*, bool);
+
+  /// Expose a region while drawing
+  PUGL_WARN_UNUSED_RESULT PuglStatus (*expose)(PuglView*,
+                                               const PuglDamageEvent*);
 
   /// Leave drawing context, after drawing if expose is non-null
-  PUGL_WARN_UNUSED_RESULT PuglStatus (*leave)(PuglView*,
-                                              const PuglExposeEvent*);
+  PUGL_WARN_UNUSED_RESULT PuglStatus (*leave)(PuglView*, bool);
 
   /// Return the puglGetContext() handle for the application, if any
   void* (*getContext)(PuglView*);

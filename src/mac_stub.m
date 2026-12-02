@@ -1,13 +1,16 @@
-// Copyright 2019-2022 David Robillard <d@drobilla.net>
+// Copyright 2019-2026 David Robillard <d@drobilla.net>
 // SPDX-License-Identifier: ISC
 
-#include "internal.h"
 #include "mac.h"
 #include "stub.h"
+#include "types.h"
 
+#include <pugl/pugl.h>
 #include <pugl/stub.h>
 
-#import <Cocoa/Cocoa.h>
+#import <AppKit/NSView.h>
+#import <Foundation/NSGeometry.h>
+#import <objc/objc.h>
 
 @interface PuglStubView : NSView<NSDraggingDestination>
 @end
@@ -57,6 +60,11 @@
   [[self dragDestination] draggingEnded:sender];
 }
 
+- (BOOL)acceptsFirstMouse:(NSEvent*)event
+{
+  return YES;
+}
+
 - (void)resizeWithOldSuperviewSize:(NSSize)oldSize
 {
   PuglWrapperView* wrapper = (PuglWrapperView*)[self superview];
@@ -69,7 +77,10 @@
 {
   PuglWrapperView* wrapper = (PuglWrapperView*)[self superview];
 
-  [wrapper dispatchExpose:rect];
+  [wrapper dispatchBlank];
+  [wrapper dispatchExpose:rect type:PUGL_DAMAGE];
+  [wrapper dispatchExpose:rect type:PUGL_EXPOSE];
+  [wrapper dispatchFlush];
 }
 
 @end
@@ -81,13 +92,15 @@ puglMacStubCreate(PuglView* view)
   PuglStubView*  drawView = [PuglStubView alloc];
 
   drawView->puglview = view;
-  [drawView initWithFrame:NSMakeRect(0,
-                                     0,
-                                     view->lastConfigure.width,
-                                     view->lastConfigure.height)];
+  drawView = [drawView initWithFrame:NSMakeRect(0,
+                                                0,
+                                                view->lastConfigure.width,
+                                                view->lastConfigure.height)];
 
   if (view->hints[PUGL_RESIZABLE]) {
-    [drawView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [drawView
+      setAutoresizingMask:(NSAutoresizingMaskOptions)(NSViewWidthSizable |
+                                                      NSViewHeightSizable)];
   } else {
     [drawView setAutoresizingMask:NSViewNotSizable];
   }
@@ -114,10 +127,12 @@ puglMacStubDestroy(PuglView* view)
 const PuglBackend*
 puglStubBackend(void)
 {
-  static const PuglBackend backend = {puglStubConfigure,
+  static const PuglBackend backend = {puglStubAttach,
+                                      puglStubDetach,
                                       puglMacStubCreate,
                                       puglMacStubDestroy,
                                       puglStubEnter,
+                                      puglStubDamage,
                                       puglStubLeave,
                                       puglStubGetContext};
 
