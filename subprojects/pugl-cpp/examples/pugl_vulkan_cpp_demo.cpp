@@ -321,8 +321,22 @@ openDevice(const sk::VulkanApi&      vk,
            const uint32_t            graphicsFamilyIndex,
            sk::Device&               device)
 {
-  const float       graphicsQueuePriority = 1.0f;
-  const char* const swapchainName         = "VK_KHR_swapchain";
+  const float graphicsQueuePriority = 1.0f;
+
+  std::vector<VkExtensionProperties> props;
+  if (const VkResult r =
+        vk.enumerateDeviceExtensionProperties(physicalDevice, props)) {
+    return r;
+  }
+
+  // Portability implementations require enabling VK_KHR_portability_subset
+  std::vector<const char*> extensions{"VK_KHR_swapchain"};
+  if (std::any_of(
+        props.begin(), props.end(), [](const VkExtensionProperties& e) {
+          return !strcmp(e.extensionName, "VK_KHR_portability_subset");
+        })) {
+    extensions.push_back("VK_KHR_portability_subset");
+  }
 
   const VkDeviceQueueCreateInfo queueCreateInfo{
     VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -332,13 +346,14 @@ openDevice(const sk::VulkanApi&      vk,
     SK_COUNTED(1U, &graphicsQueuePriority),
   };
 
-  const VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                                      nullptr,
-                                      0U,
-                                      SK_COUNTED(1U, &queueCreateInfo),
-                                      SK_COUNTED(0U, nullptr), // Deprecated
-                                      SK_COUNTED(1U, &swapchainName),
-                                      nullptr};
+  const VkDeviceCreateInfo createInfo{
+    VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+    nullptr,
+    0U,
+    SK_COUNTED(1U, &queueCreateInfo),
+    SK_COUNTED(0U, nullptr), // Deprecated
+    SK_COUNTED(uint32_t(extensions.size()), extensions.data()),
+    nullptr};
 
   return vk.createDevice(physicalDevice, createInfo, device);
 }
@@ -1278,6 +1293,20 @@ createInstance(sk::VulkanInitApi&     initApi,
     extensions.push_back("VK_EXT_debug_report");
   }
 
+  // Portability drivers like MoltenVK are only enumerated on request
+  VkInstanceCreateFlags createFlags{};
+#ifdef VK_KHR_portability_enumeration
+  if (hasExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, extProps)) {
+    extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    createFlags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+
+    // Required by VK_KHR_portability_subset on Vulkan 1.0
+    if (hasExtension("VK_KHR_get_physical_device_properties2", extProps)) {
+      extensions.push_back("VK_KHR_get_physical_device_properties2");
+    }
+  }
+#endif
+
   // Add validation layers if error checking is enabled
   std::vector<const char*> layers;
   if (opts.errorChecking) {
@@ -1310,7 +1339,7 @@ createInstance(sk::VulkanInitApi&     initApi,
   const VkInstanceCreateInfo createInfo{
     VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     nullptr,
-    VkInstanceCreateFlags{},
+    createFlags,
     &appInfo,
     SK_COUNTED(uint32_t(layers.size()), layers.data()),
     SK_COUNTED(uint32_t(extensions.size()), extensions.data())};

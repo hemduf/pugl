@@ -127,6 +127,17 @@ createInstance(PuglTest* const test)
     pushString(&extensions, &nExtensions, "VK_EXT_debug_report");
   }
 
+  // Portability drivers like MoltenVK are only enumerated on request
+  VkInstanceCreateFlags createFlags = 0U;
+#ifdef VK_KHR_portability_enumeration
+  if (hasExtension(
+        VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, extProps, nExtProps)) {
+    pushString(
+      &extensions, &nExtensions, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    createFlags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  }
+#endif
+
   // Get properties of supported layers
   VkLayerProperties* layerProps = AALLOC(nLayerProps, VkLayerProperties);
   vkEnumerateInstanceLayerProperties(&nLayerProps, layerProps);
@@ -134,7 +145,7 @@ createInstance(PuglTest* const test)
   const VkInstanceCreateInfo createInfo = {
     VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
     NULL,
-    0,
+    createFlags,
     &appInfo,
     COUNTED(0, NULL),
     COUNTED(nExtensions, extensions),
