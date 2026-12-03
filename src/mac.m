@@ -303,7 +303,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
 - (PuglStatus)dispatchCurrentConfiguration
 {
-  if (puglview->stage < PUGL_VIEW_STAGE_REALIZED) {
+  if (!puglview || puglview->stage < PUGL_VIEW_STAGE_REALIZED) {
     return PUGL_SUCCESS;
   }
 
@@ -347,7 +347,8 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 {
   [super setIsVisible:flag];
 
-  if (flag != (puglview->lastConfigure.style & PUGL_VIEW_STYLE_MAPPED)) {
+  if (puglview &&
+      flag != (puglview->lastConfigure.style & PUGL_VIEW_STYLE_MAPPED)) {
     [self dispatchCurrentConfiguration];
   }
 }
@@ -355,6 +356,9 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 - (void)setIsZoomed:(BOOL)flag
 {
   [super setIsZoomed:flag];
+  if (!puglview) {
+    return;
+  }
 
   const bool wasZoomed = (puglview->lastConfigure.style &
                           (PUGL_VIEW_STYLE_TALL | PUGL_VIEW_STYLE_WIDE));
@@ -579,6 +583,11 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
 - (void)screenDidChange:(NSNotification*)notification
 {
+  (void)notification;
+  if (!puglview) {
+    return;
+  }
+
   const CGDirectDisplayID displayId  = screenDisplayID(viewScreen(puglview));
   CGDisplayModeRef        mode       = CGDisplayCopyDisplayMode(displayId);
   const double            rate       = CGDisplayModeGetRefreshRate(mode);
@@ -1436,6 +1445,9 @@ flagDiffers(const uint32_t lhs, const uint32_t rhs, const uint32_t mask)
 - (void)beginLiveResize:(NSNotification*)notification
 {
   (void)notification;
+  if (!window->puglview) {
+    return;
+  }
 
   window->puglview->resizing = true;
   [window dispatchCurrentConfiguration];
@@ -1444,20 +1456,40 @@ flagDiffers(const uint32_t lhs, const uint32_t rhs, const uint32_t mask)
 - (void)endLiveResize:(NSNotification*)notification
 {
   (void)notification;
+  if (!window->puglview) {
+    return;
+  }
 
   window->puglview->resizing = false;
   [window dispatchCurrentConfiguration];
+}
+
+- (BOOL)windowShouldClose:(id)sender
+{
+  (void)sender;
+
+  /* A close request from the user (the close button or Cmd-W) is only a
+     request, as on other platforms: the application decides whether to close
+     the view, which it does by unrealizing or freeing it. */
+  if (window->puglview) {
+    puglDispatchSimpleEvent(window->puglview, PUGL_CLOSE);
+  }
+
+  return NO;
 }
 
 - (void)windowWillClose:(NSNotification*)notification
 {
   (void)notification;
 
-  if (window->puglview->impl->window) {
-    [window->puglview->impl->window resignKeyWindow];
-  }
+  [window resignKeyWindow];
 
-  puglDispatchSimpleEvent(window->puglview, PUGL_CLOSE);
+  /* The window is closing without a request, for example on application exit
+     or puglSendEvent().  Pugl retires the view before closing the window
+     itself, so this is never sent while the view is being torn down. */
+  if (window->puglview) {
+    puglDispatchSimpleEvent(window->puglview, PUGL_CLOSE);
+  }
 }
 
 - (void)windowDidMove:(NSNotification*)notification
@@ -1471,6 +1503,10 @@ flagDiffers(const uint32_t lhs, const uint32_t rhs, const uint32_t mask)
 {
   (void)notification;
 
+  if (!window->puglview) {
+    return;
+  }
+
   PuglEvent ev  = {{PUGL_FOCUS_IN, 0U}};
   ev.focus.mode = PUGL_CROSSING_NORMAL;
   puglDispatchEvent(window->puglview, &ev);
@@ -1479,6 +1515,10 @@ flagDiffers(const uint32_t lhs, const uint32_t rhs, const uint32_t mask)
 - (void)windowDidResignKey:(NSNotification*)notification
 {
   (void)notification;
+
+  if (!window->puglview) {
+    return;
+  }
 
   PuglEvent ev  = {{PUGL_FOCUS_OUT, 0U}};
   ev.focus.mode = PUGL_CROSSING_NORMAL;
@@ -1901,6 +1941,33 @@ puglRealize(PuglView* view)
   return puglDispatchSimpleEvent(view, PUGL_REALIZE);
 }
 
+/// Detach native objects from a view that is being unrealized or freed
+static void
+retireNativeView(PuglInternals* const impl)
+{
+  if (impl->wrapperView) {
+    // Detaching invokes Cocoa responder callbacks.  Retire the native wrapper
+    // first so they cannot dispatch to an unrealized or destroyed Pugl view.
+    [[NSNotificationCenter defaultCenter]
+      removeObserver:impl->wrapperView
+                name:NSApplicationDidChangeScreenParametersNotification
+              object:nil];
+    [[NSNotificationCenter defaultCenter]
+      removeObserver:impl->wrapperView
+                name:NSWindowDidChangeScreenNotification
+              object:nil];
+
+    impl->wrapperView->puglview = NULL;
+    [impl->wrapperView removeFromSuperview];
+  }
+
+  if (impl->window) {
+    // Closing the window below is teardown, not a close request
+    impl->window->puglview = NULL;
+    [impl->window close];
+  }
+}
+
 PuglStatus
 puglUnrealize(PuglView* const view)
 {
@@ -1916,16 +1983,7 @@ puglUnrealize(PuglView* const view)
     view->backend->detach(view);
   }
 
-  if (impl->wrapperView) {
-    // Detaching invokes Cocoa responder callbacks.  Retire the native wrapper
-    // first so they cannot dispatch to an unrealized or destroyed Pugl view.
-    impl->wrapperView->puglview = NULL;
-    [impl->wrapperView removeFromSuperview];
-  }
-
-  if (impl->window) {
-    [impl->window close];
-  }
+  retireNativeView(impl);
 
   if (impl->wrapperView) {
     [impl->wrapperView release];
@@ -2065,14 +2123,7 @@ puglFreeViewInternals(PuglView* view)
     }
 
     if (view->impl) {
-      if (view->impl->wrapperView) {
-        view->impl->wrapperView->puglview = NULL;
-        [view->impl->wrapperView removeFromSuperview];
-      }
-
-      if (view->impl->window) {
-        [view->impl->window close];
-      }
+      retireNativeView(view->impl);
 
       if (view->impl->wrapperView) {
         [view->impl->wrapperView release];
