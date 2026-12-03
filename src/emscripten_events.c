@@ -93,12 +93,15 @@ EM_JS(int, puglBrowserInstallInput, (const char* selector, uintptr_t token), {
     return result;
   };
 
+  // Pugl event coordinates are physical pixels on every platform, matching
+  // puglGetScaleFactor() and the canvas drawing buffer.
   const coordinates = (event) => {
     const rect = element.getBoundingClientRect();
-    return [event.clientX - rect.left,
-            event.clientY - rect.top,
-            event.clientX,
-            event.clientY];
+    const ratio = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    return [(event.clientX - rect.left) * ratio,
+            (event.clientY - rect.top) * ratio,
+            event.clientX * ratio,
+            event.clientY * ratio];
   };
 
   const focusInput = () => {
@@ -265,10 +268,10 @@ EM_JS(int, puglBrowserInstallInput, (const char* selector, uintptr_t token), {
     }
 
     const ratio = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-    const width = Math.max(1, Math.round(rect.width));
-    const height = Math.max(1, Math.round(rect.height));
-    element.width = Math.max(1, Math.round(rect.width * ratio));
-    element.height = Math.max(1, Math.round(rect.height * ratio));
+    const width = Math.max(1, Math.round(rect.width * ratio));
+    const height = Math.max(1, Math.round(rect.height * ratio));
+    element.width = width;
+    element.height = height;
     callback(token, width, height, ratio);
   };
 

@@ -257,6 +257,21 @@ puglIosGlEnsureHint(PuglView* const view,
   }
 }
 
+// UIView ignores setNeedsDisplay unless the class overrides drawRect:, which
+// would make UIKit allocate a CPU backing store.  Mark the CAEAGLLayer
+// directly so Core Animation calls displayLayer: on its next commit.
+- (void)setNeedsDisplay
+{
+  [super setNeedsDisplay];
+  [self.layer setNeedsDisplay];
+}
+
+- (void)setNeedsDisplayInRect:(CGRect)rect
+{
+  [super setNeedsDisplayInRect:rect];
+  [self.layer setNeedsDisplayInRect:rect];
+}
+
 - (void)displayLayer:(CALayer*)layer
 {
   (void)layer;
