@@ -140,6 +140,19 @@ if platform == 'mac'
   )
 
   test(
+    'mac_window_lifecycle',
+    executable(
+      'test_mac_window_lifecycle',
+      'test_mac_window_lifecycle.m',
+      objc_args: objc_suppressions,
+      dependencies: [m_dep, pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    is_parallel: false,
+    suite: 'unit',
+  )
+
+  test(
     'mac_keyboard',
     executable(
       'test_mac_keyboard',
