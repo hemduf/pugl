@@ -381,6 +381,8 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
   size_t                     acceptedDragTypeIndex;
   NSString*                  droppedUriList;
   NSWindow*                  observedWindow;
+  PuglWorld*                 exposingWorld;
+  PuglWorldState             exposingWorldState;
   bool                       reshaped;
   bool                       embeddedFocused;
 }
@@ -392,6 +394,10 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
 - (void)dispatchBlank
 {
+  if (!puglview) {
+    return;
+  }
+
   if (reshaped) {
     if (puglview->impl->window) {
       [puglview->impl->window dispatchCurrentConfiguration];
@@ -399,10 +405,16 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
       dispatchCurrentChildViewConfiguration(puglview);
     }
     reshaped = false;
+    if (!puglview) {
+      return;
+    }
   }
 
-  puglview->impl->oldWorldState = puglview->world->state;
-  puglview->world->state        = PUGL_WORLD_EXPOSING;
+  // Remember the world here, since the application may retire the view while
+  // exposing, but dispatchFlush must still restore the world state
+  exposingWorld          = puglview->world;
+  exposingWorldState     = exposingWorld->state;
+  exposingWorld->state   = PUGL_WORLD_EXPOSING;
   if ([[puglview->impl->drawView window] isVisible]) {
     puglDispatchSimpleEvent(puglview, PUGL_BLANK);
   }
@@ -410,7 +422,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
 - (void)dispatchExpose:(NSRect)rect type:(PuglEventType)type
 {
-  if (![[puglview->impl->drawView window] isVisible]) {
+  if (!puglview || ![[puglview->impl->drawView window] isVisible]) {
     return;
   }
 
@@ -434,15 +446,22 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
 - (void)dispatchFlush
 {
-  if ([[puglview->impl->drawView window] isVisible]) {
+  if (puglview && [[puglview->impl->drawView window] isVisible]) {
     puglDispatchSimpleEvent(puglview, PUGL_FLUSH);
   }
 
-  puglview->world->state = puglview->impl->oldWorldState;
+  if (exposingWorld) {
+    exposingWorld->state = exposingWorldState;
+    exposingWorld        = NULL;
+  }
 }
 
 - (NSSize)intrinsicContentSize
 {
+  if (!puglview) {
+    return NSMakeSize(NSViewNoIntrinsicMetric, NSViewNoIntrinsicMetric);
+  }
+
   const PuglArea defaultSize = puglview->sizeHints[PUGL_DEFAULT_SIZE];
 
   return puglIsValidArea(defaultSize)
@@ -620,6 +639,10 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender
 {
   [self resetDragState];
+  if (!puglview) {
+    return NSDragOperationNone;
+  }
+
   dragSource = sender;
 
   const NSPoint            wloc  = [self dragLocation:sender];
@@ -640,6 +663,11 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender
 {
+  if (!puglview) {
+    [self resetDragState];
+    return NSDragOperationNone;
+  }
+
   if (dragSource != sender) {
     [self resetDragState];
     dragSource = sender;
@@ -687,7 +715,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender
 {
-  if (![self prepareForDragOperation:sender]) {
+  if (!puglview || ![self prepareForDragOperation:sender]) {
     return NO;
   }
 
@@ -870,21 +898,31 @@ keySymToSpecial(const NSEvent* const ev)
   if (trackingArea != nil) {
     [self removeTrackingArea:trackingArea];
     [trackingArea release];
+    trackingArea = nil;
   }
 
-  const NSTrackingAreaOptions opts =
-    (NSTrackingAreaOptions)(NSTrackingMouseEnteredAndExited |
-                            NSTrackingMouseMoved | NSTrackingActiveAlways);
-  trackingArea = [[NSTrackingArea alloc] initWithRect:[self bounds]
-                                              options:opts
-                                                owner:self
-                                             userInfo:nil];
-  [self addTrackingArea:trackingArea];
+  // A retired wrapper doesn't track the pointer, so AppKit has no reason to
+  // route further enter, exit, or move events to it
+  if (puglview) {
+    const NSTrackingAreaOptions opts =
+      (NSTrackingAreaOptions)(NSTrackingMouseEnteredAndExited |
+                              NSTrackingMouseMoved | NSTrackingActiveAlways);
+    trackingArea = [[NSTrackingArea alloc] initWithRect:[self bounds]
+                                                options:opts
+                                                  owner:self
+                                               userInfo:nil];
+    [self addTrackingArea:trackingArea];
+  }
+
   [super updateTrackingAreas];
 }
 
 - (NSPoint)eventLocation:(NSEvent*)event
 {
+  if (!puglview) {
+    return NSZeroPoint;
+  }
+
   return nsPointFromPoints(
     puglview, [self convertPoint:[event locationInWindow] fromView:nil]);
 }
@@ -892,6 +930,10 @@ keySymToSpecial(const NSEvent* const ev)
 static void
 handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
 {
+  if (!view->puglview) {
+    return;
+  }
+
   const NSPoint           wloc = [view eventLocation:event];
   const NSPoint           rloc = [NSEvent mouseLocation];
   const PuglCrossingEvent ev   = {
@@ -913,26 +955,52 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
 
 - (void)mouseEntered:(NSEvent*)event
 {
+  if (!puglview) {
+    return;
+  }
+
+  // The application may unrealize or free the view while handling the event
+  [self retain];
   handleCrossing(self, event, PUGL_POINTER_IN);
-  [puglview->impl->cursor set];
-  puglview->impl->mouseTracked = true;
+  if (puglview) {
+    [puglview->impl->cursor set];
+    puglview->impl->mouseTracked = true;
+  }
+  [self release];
 }
 
 - (void)mouseExited:(NSEvent*)event
 {
+  if (!puglview) {
+    return;
+  }
+
+  // The application may unrealize or free the view while handling the event
+  [self retain];
   [[NSCursor arrowCursor] set];
   handleCrossing(self, event, PUGL_POINTER_OUT);
-  puglview->impl->mouseTracked = false;
+  if (puglview) {
+    puglview->impl->mouseTracked = false;
+  }
+  [self release];
 }
 
 - (void)cursorUpdate:(NSEvent*)event
 {
   (void)event;
+  if (!puglview) {
+    return;
+  }
+
   [puglview->impl->cursor set];
 }
 
 - (void)mouseMoved:(NSEvent*)event
 {
+  if (!puglview) {
+    return;
+  }
+
   const NSPoint         wloc = [self eventLocation:event];
   const NSPoint         rloc = [NSEvent mouseLocation];
   const PuglMotionEvent ev   = {
@@ -968,6 +1036,10 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
 
 - (void)mouseDown:(NSEvent*)event
 {
+  if (!puglview) {
+    return;
+  }
+
   if (puglview->parent && ![self isHiddenOrHasHiddenAncestor]) {
     PuglView* const view = puglview;
 
@@ -1006,6 +1078,10 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
 
 - (void)mouseUp:(NSEvent*)event
 {
+  if (!puglview) {
+    return;
+  }
+
   const NSPoint         wloc = [self eventLocation:event];
   const NSPoint         rloc = [NSEvent mouseLocation];
   const PuglButtonEvent ev   = {
@@ -1047,6 +1123,10 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
 
 - (void)scrollWheel:(NSEvent*)event
 {
+  if (!puglview) {
+    return;
+  }
+
   const NSPoint wloc = [self eventLocation:event];
   const NSPoint rloc = [NSEvent mouseLocation];
 
@@ -1357,16 +1437,28 @@ flagDiffers(const uint32_t lhs, const uint32_t rhs, const uint32_t mask)
 
 - (void)viewWillStartLiveResize
 {
+  if (!puglview) {
+    return;
+  }
+
   puglDispatchSimpleEvent(puglview, PUGL_LOOP_ENTER);
 }
 
 - (void)viewDidEndLiveResize
 {
+  if (!puglview) {
+    return;
+  }
+
   puglDispatchSimpleEvent(puglview, PUGL_LOOP_LEAVE);
 }
 
 - (void)timerTick:(NSTimer*)userTimer
 {
+  if (!puglview) {
+    return;
+  }
+
   const NSNumber*      userInfo = userTimer.userInfo;
   const PuglTimerEvent ev       = {PUGL_TIMER, 0U, userInfo.unsignedLongValue};
 
@@ -1957,8 +2049,18 @@ retireNativeView(PuglInternals* const impl)
                 name:NSWindowDidChangeScreenNotification
               object:nil];
 
-    impl->wrapperView->puglview = NULL;
-    [impl->wrapperView removeFromSuperview];
+    PuglWrapperView* const wrapper = impl->wrapperView;
+    wrapper->puglview              = NULL;
+
+    // AppKit can still route queued events to the wrapper after it leaves the
+    // view hierarchy, so stop tracking the pointer and stop every user timer
+    [wrapper updateTrackingAreas];
+    for (NSTimer* const timer in [wrapper->userTimers allValues]) {
+      [timer invalidate];
+    }
+    [wrapper->userTimers removeAllObjects];
+
+    [wrapper removeFromSuperview];
   }
 
   if (impl->window) {

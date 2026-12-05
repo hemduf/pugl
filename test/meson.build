@@ -153,6 +153,19 @@ if platform == 'mac'
   )
 
   test(
+    'mac_retired_view_events',
+    executable(
+      'test_mac_retired_view_events',
+      'test_mac_retired_view_events.m',
+      objc_args: objc_suppressions,
+      dependencies: [m_dep, pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    is_parallel: false,
+    suite: 'unit',
+  )
+
+  test(
     'mac_keyboard',
     executable(
       'test_mac_keyboard',
