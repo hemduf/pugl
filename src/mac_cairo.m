@@ -98,6 +98,17 @@ puglMacCairoDestroy(PuglView* view)
 {
   PuglCairoView* const drawView = (PuglCairoView*)view->impl->drawView;
 
+  // The application may unrealize the view while exposing, before leave
+  if (drawView->cr) {
+    cairo_destroy(drawView->cr);
+    drawView->cr = NULL;
+  }
+
+  if (drawView->surface) {
+    cairo_surface_destroy(drawView->surface);
+    drawView->surface = NULL;
+  }
+
   [drawView removeFromSuperview];
   [drawView release];
 

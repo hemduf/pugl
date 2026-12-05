@@ -298,6 +298,12 @@ testRetiredWrappers(PuglWorld* const world, NSView* const parent)
     [reentrantWindow release];
     [reentrantWrapper release];
   }
+
+  // Retiring a view while exposing doesn't leave the world exposing
+  PuglView* const probe = puglNewView(world);
+  CHECK(probe);
+  CHECK(!puglSetSizeHint(probe, PUGL_DEFAULT_SIZE, 10U, 10U));
+  puglFreeView(probe);
 }
 
 int
