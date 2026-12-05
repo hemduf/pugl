@@ -49,7 +49,6 @@ struct PuglInternalsImpl {
   NSCursor*        cursor;
   PuglWindow*      window;
   NSMutableArray*  registeredDropTypes;
-  PuglWorldState   oldWorldState;
   uint32_t         mods;
   bool             mouseTracked;
 };
