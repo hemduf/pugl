@@ -1,7 +1,9 @@
 // Copyright 2026 Pugl contributors
 // SPDX-License-Identifier: ISC
 
-// Tests that a MacOS wrapper view ignores native events after it is retired
+// Tests the lifetime of a MacOS wrapper view: it ignores native events after it
+// is retired, survives being retired while it dispatches, and releases its
+// state
 
 #undef NDEBUG
 
@@ -9,6 +11,7 @@
 #include <pugl/stub.h>
 
 #import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -32,24 +35,87 @@ typedef enum {
   RETIRE_ON_POINTER_IN,
   RETIRE_ON_POINTER_OUT,
   RETIRE_ON_EXPOSE,
+  RETIRE_ON_DATA_OFFER,
 } RetireTrigger;
 
 typedef struct {
   RetireTrigger trigger;
   unsigned      events;
   unsigned      unrealizes;
+  unsigned      timers;
+  const bool*   wrapperFreed;
 } TestState;
 
-@interface TestDraggingInfo : NSObject
+/// Sets a flag when the object it is attached to is deallocated
+@interface DeallocSentinel : NSObject {
+@public
+  bool* deallocated;
+}
+@end
+
+@implementation DeallocSentinel
+
+- (void)dealloc
+{
+  *deallocated = true;
+  [super dealloc];
+}
+
+@end
+
+static char sentinelKey = 0;
+
+/// Attach a sentinel that sets `deallocated` when `object` is deallocated
+static void
+watchDealloc(id const object, bool* const deallocated)
+{
+  DeallocSentinel* const sentinel = [DeallocSentinel new];
+  sentinel->deallocated           = deallocated;
+  *deallocated                    = false;
+  objc_setAssociatedObject(
+    object, &sentinelKey, sentinel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  [sentinel release];
+}
+
+/// Return an object instance variable of the private wrapper view class
+static id
+wrapperIvar(NSView* const wrapper, const char* const name)
+{
+  const Ivar ivar = class_getInstanceVariable([wrapper class], name);
+  CHECK(ivar);
+  return object_getIvar(wrapper, ivar);
+}
+
+@interface TestDraggingInfo : NSObject {
+  NSPasteboard* pasteboard;
+}
 - (NSPasteboard*)draggingPasteboard;
 - (NSPoint)draggingLocation;
 @end
 
 @implementation TestDraggingInfo
 
+- (instancetype)init
+{
+  if ((self = [super init])) {
+    pasteboard = [[NSPasteboard pasteboardWithUniqueName] retain];
+    [pasteboard clearContents];
+    [pasteboard setString:@"pugl" forType:NSPasteboardTypeString];
+  }
+
+  return self;
+}
+
+- (void)dealloc
+{
+  [pasteboard releaseGlobally];
+  [pasteboard release];
+  [super dealloc];
+}
+
 - (NSPasteboard*)draggingPasteboard
 {
-  return [NSPasteboard pasteboardWithUniqueName];
+  return pasteboard;
 }
 
 - (NSPoint)draggingLocation
@@ -67,6 +133,8 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   ++state->events;
   if (event->type == PUGL_UNREALIZE) {
     ++state->unrealizes;
+  } else if (event->type == PUGL_TIMER) {
+    ++state->timers;
   } else if ((event->type == PUGL_POINTER_IN &&
               state->trigger == RETIRE_ON_POINTER_IN) ||
              (event->type == PUGL_POINTER_OUT &&
@@ -75,6 +143,19 @@ onEvent(PuglView* const view, const PuglEvent* const event)
               state->trigger == RETIRE_ON_EXPOSE)) {
     // Retire the native wrapper while it is dispatching this event
     CHECK(!puglUnrealize(view));
+  } else if (event->type == PUGL_DATA_OFFER &&
+             state->trigger == RETIRE_ON_DATA_OFFER) {
+    // Accept the drag, then retire the wrapper that is still dispatching it
+    CHECK(!puglAcceptOffer(
+      view, &event->offer, 0U, PUGL_DATA_ACTION_COPY, 0, 0, 1U, 1U));
+    // Drain what AppKit autoreleases, as an application's own pool would, so
+    // only the dispatching wrapper itself can keep it alive
+    @autoreleasepool {
+      CHECK(!puglUnrealize(view));
+    }
+
+    // The wrapper must outlive the dispatch that is still using it
+    CHECK(!*state->wrapperFreed);
   }
 
   return PUGL_SUCCESS;
@@ -231,7 +312,7 @@ static void
 testRetiredWrappers(PuglWorld* const world, NSView* const parent)
 {
   // A realized wrapper tracks the pointer
-  TestState       unrealized = {RETIRE_NEVER, 0U, 0U};
+  TestState       unrealized = {.trigger = RETIRE_NEVER};
   PuglView* const view       = newRealizedView(world, &unrealized, parent);
   NSView* const   wrapper    = [(NSView*)puglGetNativeView(view) retain];
   NSWindow* const window     = [[wrapper window] retain];
@@ -257,7 +338,7 @@ testRetiredWrappers(PuglWorld* const world, NSView* const parent)
   [wrapper release];
 
   // Freeing a realized view retires its wrapper the same way
-  TestState       freed        = {RETIRE_NEVER, 0U, 0U};
+  TestState       freed        = {.trigger = RETIRE_NEVER};
   PuglView* const freedView    = newRealizedView(world, &freed, parent);
   NSView* const   freedWrapper = [(NSView*)puglGetNativeView(freedView) retain];
   NSWindow* const freedWindow  = [[freedWrapper window] retain];
@@ -270,7 +351,7 @@ testRetiredWrappers(PuglWorld* const world, NSView* const parent)
   static const RetireTrigger triggers[] = {
     RETIRE_ON_POINTER_IN, RETIRE_ON_POINTER_OUT, RETIRE_ON_EXPOSE};
   for (size_t i = 0U; i < sizeof(triggers) / sizeof(triggers[0]); ++i) {
-    TestState       state         = {triggers[i], 0U, 0U};
+    TestState       state         = {.trigger = triggers[i]};
     PuglView* const reentrantView = newRealizedView(world, &state, parent);
     NSView* const   reentrantWrapper =
       [(NSView*)puglGetNativeView(reentrantView) retain];
@@ -306,6 +387,147 @@ testRetiredWrappers(PuglWorld* const world, NSView* const parent)
   puglFreeView(probe);
 }
 
+/// Realize a view whose wrapper only the view and its parent own
+static PuglView*
+newOwnedView(PuglWorld* const world,
+             TestState* const state,
+             NSView* const    parent,
+             bool* const      wrapperFreed)
+{
+  PuglView* view = NULL;
+
+  // Drain what AppKit autoreleases while it realizes and shows the view
+  @autoreleasepool {
+    view = newRealizedView(world, state, parent);
+    watchDealloc((NSView*)puglGetNativeView(view), wrapperFreed);
+  }
+
+  return view;
+}
+
+/// Offer a drag to a wrapper that the application retires while it decides
+static void
+testRetireDuringDragOffer(PuglWorld* const world,
+                          NSView* const    parent,
+                          const bool       entered)
+{
+  bool      freed = false;
+  TestState state = {.trigger = RETIRE_ON_DATA_OFFER, .wrapperFreed = &freed};
+  PuglView* const view   = newOwnedView(world, &state, parent, &freed);
+  NSDragOperation result = NSDragOperationCopy;
+
+  @autoreleasepool {
+    TestDraggingInfo* const         info = [TestDraggingInfo new];
+    id<NSDraggingDestination> const destination =
+      (id<NSDraggingDestination>)puglGetNativeView(view);
+
+    // Retiring the view releases the wrapper while it dispatches the offer
+    result = entered ? [destination draggingEntered:(id<NSDraggingInfo>)info]
+                     : [destination draggingUpdated:(id<NSDraggingInfo>)info];
+    [info release];
+  }
+
+  // The wrapper outlives the dispatch, then reports no drop on a retired view
+  CHECK(state.unrealizes == 1U);
+  CHECK(result == NSDragOperationNone);
+  CHECK(freed);
+
+  puglFreeView(view);
+}
+
+/// Check that a stopped timer is forgotten and doesn't fire
+static void
+testStopTimer(PuglWorld* const world)
+{
+  TestState       state   = {.trigger = RETIRE_NEVER};
+  PuglView* const view    = newRealizedView(world, &state, nil);
+  NSView* const   wrapper = [(NSView*)puglGetNativeView(view) retain];
+
+  CHECK(!puglStartTimer(view, 1U, 0.001));
+  CHECK(!puglStartTimer(view, 2U, 60.0));
+  NSDictionary* const timers = wrapperIvar(wrapper, "userTimers");
+  CHECK([timers count] == 2U);
+
+  // Stopping a timer removes it, so it can't be stopped twice
+  CHECK(!puglStopTimer(view, 1U));
+  CHECK([timers count] == 1U);
+  CHECK(puglStopTimer(view, 1U) == PUGL_UNKNOWN_ERROR);
+
+  [[NSRunLoop currentRunLoop]
+    runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  CHECK(state.timers == 0U);
+
+  CHECK(!puglStopTimer(view, 2U));
+  CHECK([timers count] == 0U);
+
+  puglFreeView(view);
+  [wrapper release];
+}
+
+/// Check that a freed wrapper releases the objects it owns
+static void
+testWrapperReleasesState(PuglWorld* const world, NSView* const parent)
+{
+  TestState       state        = {.trigger = RETIRE_NEVER};
+  bool            wrapperFreed = false;
+  bool            timersFreed  = false;
+  bool            markedFreed  = false;
+  PuglView* const view = newOwnedView(world, &state, parent, &wrapperFreed);
+
+  @autoreleasepool {
+    NSView* const wrapper = (NSView*)puglGetNativeView(view);
+    watchDealloc(wrapperIvar(wrapper, "userTimers"), &timersFreed);
+    watchDealloc(wrapperIvar(wrapper, "markedText"), &markedFreed);
+    CHECK(!puglStartTimer(view, 1U, 60.0));
+    puglFreeView(view);
+  }
+
+  CHECK(wrapperFreed);
+  CHECK(timersFreed);
+  CHECK(markedFreed);
+}
+
+/// Check that a nested expose doesn't end the outer one's world state
+static void
+testNestedExpose(PuglWorld* const world)
+{
+  // A hidden view saves and restores the world state without drawing
+  TestState       state = {.trigger = RETIRE_NEVER};
+  PuglView* const view  = puglNewView(world);
+  CHECK(view);
+  puglSetBackend(view, puglStubBackend());
+  puglSetHandle(view, &state);
+  puglSetEventFunc(view, onEvent);
+  CHECK(!puglSetSizeHint(view, PUGL_DEFAULT_SIZE, 160U, 100U));
+  CHECK(!puglRealize(view));
+
+  NSView* const wrapper = (NSView*)puglGetNativeView(view);
+  CHECK(![[wrapper window] isVisible]);
+
+  PuglView* const probe = puglNewView(world);
+  CHECK(probe);
+  CHECK(!puglSetPositionHint(probe, PUGL_DEFAULT_POSITION, 1, 1));
+
+  [wrapper performSelector:@selector(dispatchBlank)];
+  CHECK(puglSetPositionHint(probe, PUGL_DEFAULT_POSITION, 1, 1) ==
+        PUGL_BAD_CALL);
+
+  [wrapper performSelector:@selector(dispatchBlank)];
+  [wrapper performSelector:@selector(dispatchFlush)];
+  CHECK(puglSetPositionHint(probe, PUGL_DEFAULT_POSITION, 1, 1) ==
+        PUGL_BAD_CALL);
+
+  [wrapper performSelector:@selector(dispatchFlush)];
+  CHECK(!puglSetPositionHint(probe, PUGL_DEFAULT_POSITION, 1, 1));
+
+  // An unmatched flush leaves the world state alone
+  [wrapper performSelector:@selector(dispatchFlush)];
+  CHECK(!puglSetPositionHint(probe, PUGL_DEFAULT_POSITION, 1, 1));
+
+  puglFreeView(probe);
+  puglFreeView(view);
+}
+
 int
 main(void)
 {
@@ -317,6 +539,11 @@ main(void)
 
   // Top-level views own their window
   testRetiredWrappers(world, nil);
+  testRetireDuringDragOffer(world, nil, true);
+  testRetireDuringDragOffer(world, nil, false);
+  testWrapperReleasesState(world, nil);
+  testStopTimer(world);
+  testNestedExpose(world);
 
   // Embedded views are children of a host view that outlives them
   NSWindow* const host =
@@ -331,6 +558,9 @@ main(void)
   [host orderFront:nil];
 
   testRetiredWrappers(world, parent);
+  testRetireDuringDragOffer(world, parent, true);
+  testRetireDuringDragOffer(world, parent, false);
+  testWrapperReleasesState(world, parent);
 
   [host close];
   [parent release];
