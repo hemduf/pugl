@@ -383,6 +383,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
   NSWindow*                  observedWindow;
   PuglWorld*                 exposingWorld;
   PuglWorldState             exposingWorldState;
+  unsigned                   exposeDepth;
   bool                       reshaped;
   bool                       embeddedFocused;
 }
@@ -411,10 +412,14 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
   }
 
   // Remember the world here, since the application may retire the view while
-  // exposing, but dispatchFlush must still restore the world state
-  exposingWorld          = puglview->world;
-  exposingWorldState     = exposingWorld->state;
-  exposingWorld->state   = PUGL_WORLD_EXPOSING;
+  // exposing, but dispatchFlush must still restore the world state.  A nested
+  // expose keeps the state saved by the outermost one.
+  if (!exposeDepth++) {
+    exposingWorld        = puglview->world;
+    exposingWorldState   = exposingWorld->state;
+    exposingWorld->state = PUGL_WORLD_EXPOSING;
+  }
+
   if ([[puglview->impl->drawView window] isVisible]) {
     puglDispatchSimpleEvent(puglview, PUGL_BLANK);
   }
@@ -450,7 +455,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
     puglDispatchSimpleEvent(puglview, PUGL_FLUSH);
   }
 
-  if (exposingWorld) {
+  if (exposeDepth && !--exposeDepth) {
     exposingWorld->state = exposingWorldState;
     exposingWorld        = NULL;
   }
@@ -566,6 +571,8 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 - (void)dealloc
 {
   [[NSNotificationCenter defaultCenter] removeObserver:self];
+  [markedText release];
+  [userTimers release];
   [super dealloc];
 }
 
@@ -636,6 +643,22 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
   droppedUriList        = nil;
 }
 
+/// Dispatch a drag offer and return the operation the application accepted
+- (NSDragOperation)dispatchDragOffer:(const PuglEvent*)offerEvent
+{
+  // The application may retire and free this view while it handles the offer
+  [self retain];
+  puglDispatchEvent(puglview, offerEvent);
+
+  if (!puglview) {
+    [self resetDragState];
+  }
+
+  const NSDragOperation operation = dragOperation;
+  [self release];
+  return operation;
+}
+
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender
 {
   [self resetDragState];
@@ -657,8 +680,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
   PuglEvent offerEvent;
   offerEvent.offer = offer;
-  puglDispatchEvent(puglview, &offerEvent);
-  return self->dragOperation;
+  return [self dispatchDragOffer:&offerEvent];
 }
 
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender
@@ -691,8 +713,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
   PuglEvent offerEvent;
   offerEvent.offer = offer;
-  puglDispatchEvent(puglview, &offerEvent);
-  return self->dragOperation;
+  return [self dispatchDragOffer:&offerEvent];
 }
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender
@@ -2364,8 +2385,8 @@ puglStopTimer(PuglView* view, uintptr_t id)
   NSTimer*  timer    = view->impl->wrapperView->userTimers[idNumber];
 
   if (timer) {
-    [view->impl->wrapperView->userTimers removeObjectForKey:timer];
     [timer invalidate];
+    [view->impl->wrapperView->userTimers removeObjectForKey:idNumber];
     return PUGL_SUCCESS;
   }
 
