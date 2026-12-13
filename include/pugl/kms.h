@@ -1,0 +1,83 @@
+// Copyright 2026 Pugl contributors
+// SPDX-License-Identifier: ISC
+
+#ifndef PUGL_KMS_H
+#define PUGL_KMS_H
+
+#include <pugl/attributes.h>
+#include <pugl/pugl.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+PUGL_BEGIN_DECLS
+
+/**
+   @defgroup pugl_kms Linux KMS
+   Types specific to the Linux DRM/KMS platform.
+
+   The KMS platform draws directly on a display with DRM/KMS and reads input
+   devices with evdev, without any window system.  It shows one top-level view
+   at a time, full screen.  It is configured with environment variables:
+
+   - `PUGL_KMS_DEVICE`: DRM card to use (for example `/dev/dri/card0`), or
+     `none` for a headless world without any display.  By default, the first
+     card with a connected output.
+
+   - `PUGL_KMS_ROTATION`: 0, 90, 180, or 270.  Clockwise rotation, in degrees,
+     of the logical view relative to the native display.  Input is transformed
+     the same way.
+
+   - `PUGL_KMS_SCALE`: scale factor reported to views (1.0 by default).
+
+   In a headless world, views keep the size they are given, nothing is shown,
+   and only the stub backend can draw.
+
+   @ingroup pugl
+   @{
+*/
+
+/**
+   The native world of the KMS platform, from puglGetNativeWorld().
+
+   The poll file descriptor becomes readable when puglUpdate() has work to do,
+   so applications can integrate Pugl into their own event loops.
+*/
+typedef struct {
+  int drmFd;  ///< DRM device, or -1 if headless
+  int pollFd; ///< Readable when there are events to process (epoll)
+} PuglKmsWorld;
+
+/**
+   A 32-bit XRGB image that the stub backend shows on the display.
+
+   With the stub backend, the application draws with the CPU into this image,
+   from puglKmsGetImage().  It is in logical (rotated) coordinates and keeps
+   its contents between exposures: only the exposed region needs to be drawn.
+   Each pixel is a native-endian `uint32_t` with the value `0x00RRGGBB`.
+*/
+typedef struct {
+  uint32_t* pixels; ///< First pixel of the top row
+  size_t    stride; ///< Distance between rows, in pixels
+  PuglSpan  width;  ///< Width in pixels
+  PuglSpan  height; ///< Height in pixels
+} PuglKmsImage;
+
+/**
+   Return the image to draw into with the stub backend.
+
+   This is valid while the view is realized with the stub backend, and returns
+   null otherwise.  Draw into the image while handling a #PUGL_EXPOSE event:
+   the exposed region is shown once the event is handled.  The image may be
+   reallocated when the view is resized, so fetch it again on every exposure.
+*/
+PUGL_API const PuglKmsImage*
+puglKmsGetImage(PuglView* view);
+
+/**
+   @}
+*/
+
+PUGL_END_DECLS
+
+#endif // PUGL_KMS_H

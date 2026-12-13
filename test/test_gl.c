@@ -34,10 +34,12 @@ onEvent(PuglView* const view, const PuglEvent* const event)
     test->size.width  = event->configure.width;
     test->size.height = event->configure.height;
   } else if (event->type == PUGL_EXPOSE) {
+#ifndef PUGL_GLES_HEADERS // No fixed-function pipeline in OpenGL ES
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
+#endif
     glViewport(0, 0, test->size.width, test->size.height);
     glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);

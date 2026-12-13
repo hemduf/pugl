@@ -6,6 +6,7 @@ c_headers = files(
   'pugl/cairo.h',
   'pugl/gl.h',
   'pugl/glu.h',
+  'pugl/kms.h',
   'pugl/pugl.h',
   'pugl/stub.h',
   'pugl/vulkan.h',

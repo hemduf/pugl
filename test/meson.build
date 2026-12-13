@@ -209,7 +209,8 @@ if platform == 'win'
   )
 endif
 
-# Tests that need an OpenGL backend
+# Tests that need an OpenGL backend (on KMS, a display: see gl_suites)
+gl_suites = platform == 'kms' ? ['unit', 'display'] : 'unit'
 if opengl_dep.found()
   foreach test : gl_tests
     test(
@@ -221,7 +222,7 @@ if opengl_dep.found()
         dependencies: [pugl_dep, pugl_gl_dep, puglutil_dep],
         implicit_include_directories: false,
       ),
-      suite: 'unit',
+      suite: gl_suites,
     )
   endforeach
 endif

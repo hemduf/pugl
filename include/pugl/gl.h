@@ -18,6 +18,8 @@
 #    else
 #      include <OpenGL/gl.h> // IWYU pragma: export
 #    endif
+#  elif defined(PUGL_GLES_HEADERS)
+#    include <GLES3/gl3.h> // IWYU pragma: export
 #  else
 #    ifdef _WIN32
 #      include <windows.h>
