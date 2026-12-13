@@ -164,11 +164,13 @@ typedef struct {
   PuglKmsCursorBuffer buffers[2];
   unsigned            front;   ///< Index of the buffer with the current image
   unsigned            size;    ///< Width and height of the image in pixels
-  PuglCursor          shape;   ///< Shape drawn in the front buffer
+  PuglCursor          shape;   ///< Shape to show
+  PuglCursor          drawn;   ///< Shape drawn in the front buffer
   bool                ready;   ///< Buffers created and plane tested
   bool                failed;  ///< The cursor can't be shown
   bool                visible; ///< The cursor should be shown
   bool                shown;   ///< The plane shows the cursor
+  bool                showing; ///< The commit in progress shows the cursor
   bool                dirty;   ///< Plane needs to be updated
 } PuglKmsCursor;
 
@@ -464,6 +466,10 @@ puglKmsAtomicAdd(PuglKmsAtomic* request,
 /// Send an atomic commit, with a flip event if it isn't a test
 int
 puglKmsAtomicCommit(int fd, const PuglKmsAtomic* request, uint32_t flags);
+
+/// Record whether a commit with cursor properties succeeded
+void
+puglKmsCursorCommitted(PuglWorld* world, bool success);
 
 /// Stop showing the cursor after a failed commit, and remove it in `request`
 void

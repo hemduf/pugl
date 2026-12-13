@@ -69,6 +69,14 @@ inputView(const PuglWorld* const world)
 
 // Keyboard
 
+/// Return true if a key code is a keyboard key, not a button
+static bool
+isKeyboardKey(const unsigned code)
+{
+  return code < BTN_MISC || (code >= KEY_OK && code < BTN_DPAD_UP) ||
+         (code > BTN_DPAD_RIGHT && code < BTN_TRIGGER_HAPPY);
+}
+
 static bool
 modIsActive(struct xkb_state* const state, const xkb_mod_index_t index)
 {
@@ -265,8 +273,8 @@ resetKeyboard(PuglWorld* const world)
     unsigned long             keys[PUGL_KMS_LONGS(KEY_CNT)] = {0U};
     if ((input->kinds & PUGL_KMS_INPUT_KEYBOARD) &&
         puglKmsIoctl(input->source.fd, EVIOCGKEY(sizeof(keys)), keys) >= 0) {
-      for (unsigned code = 0U; code < BTN_MISC; ++code) {
-        if (puglKmsTestBit(keys, code)) {
+      for (unsigned code = 0U; code < KEY_CNT; ++code) {
+        if (isKeyboardKey(code) && puglKmsTestBit(keys, code)) {
           xkb_state_update_key(state, code + 8U, XKB_KEY_DOWN);
         }
       }
@@ -448,7 +456,7 @@ handleKey(PuglWorld* const world,
     };
 
     puglDispatchEvent(view, &event);
-    if (press) {
+    if (press && inputView(world) == view) {
       dispatchText(world, view, keycode, time, mods);
     }
   }
@@ -463,13 +471,17 @@ handleKey(PuglWorld* const world,
 
 // Mouse
 
-/// Send a crossing event if the pointer isn't yet in the active view
-static void
+/**
+   Send a crossing event if the pointer isn't yet in the active view.
+
+   @return True if the view still receives input after the event is handled.
+*/
+static bool
 enterView(PuglWorld* const world, PuglView* const view, const double time)
 {
   PuglWorldInternals* const impl = world->impl;
   if (impl->pointerView == view) {
-    return;
+    return true;
   }
 
   const double x = impl->pointerX;
@@ -488,6 +500,7 @@ enterView(PuglWorld* const world, PuglView* const view, const double time)
                                         keyboardMods(&impl->keyboard),
                                         PUGL_CROSSING_NORMAL};
   puglDispatchEvent(view, &event);
+  return inputView(world) == view;
 }
 
 /// Send a crossing event if the pointer is in a view, and forget the view
@@ -539,9 +552,11 @@ flushMotion(PuglWorld* const    world,
 
   // Move within the view (which covers the screen) in logical pixels
   PuglView* const view = inputView(world);
-  const PuglArea  size = view ? puglKmsViewSize(view) : (PuglArea){0U, 0U};
-  const double    maxX = size.width ? size.width - 1.0 : 0.0;
-  const double    maxY = size.height ? size.height - 1.0 : 0.0;
+  const PuglArea  size =
+    view ? puglKmsViewSize(view)
+         : (PuglArea){(PuglSpan)impl->width, (PuglSpan)impl->height};
+  const double maxX = size.width ? size.width - 1.0 : 0.0;
+  const double maxY = size.height ? size.height - 1.0 : 0.0;
 
   impl->pointerX = fmin(fmax(impl->pointerX + input->dx, 0.0), maxX);
   impl->pointerY = fmin(fmax(impl->pointerY + input->dy, 0.0), maxY);
@@ -549,11 +564,9 @@ flushMotion(PuglWorld* const    world,
   input->dy      = 0;
 
   showCursor(world, view);
-  if (!view) {
+  if (!view || !enterView(world, view, time)) {
     return;
   }
-
-  enterView(world, view, time);
 
   const double x = impl->pointerX;
   const double y = impl->pointerY;
@@ -574,11 +587,9 @@ handleButton(PuglWorld* const world,
   PuglView* const           view = inputView(world);
 
   showCursor(world, view);
-  if (!view) {
+  if (!view || !enterView(world, view, time)) {
     return;
   }
-
-  enterView(world, view, time);
 
   // BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, then the others, like Pugl's buttons
   const double x = impl->pointerX;
@@ -644,7 +655,9 @@ flushWheel(PuglWorld* const world, PuglKmsInput* const input, const double time)
   }
 
   showCursor(world, view);
-  enterView(world, view, time);
+  if (!enterView(world, view, time)) {
+    return;
+  }
 
   // A positive REL_WHEEL value is a turn away from the user, which scrolls up
   if (wheelY) {
@@ -656,7 +669,7 @@ flushWheel(PuglWorld* const world, PuglKmsInput* const input, const double time)
                    (double)wheelY);
   }
 
-  if (wheelX) {
+  if (wheelX && inputView(world) == view) {
     dispatchScroll(world,
                    view,
                    time,
@@ -1207,8 +1220,7 @@ handleInputEvent(PuglWorld* const                world,
         ev->code <= BTN_TASK) {
       flushMotion(world, input, eventTime(ev)); // Press where the pointer is
       handleButton(world, ev->code, ev->value, eventTime(ev));
-    } else if ((kinds & PUGL_KMS_INPUT_KEYBOARD) &&
-               (ev->code < BTN_MISC || ev->code >= KEY_OK)) {
+    } else if ((kinds & PUGL_KMS_INPUT_KEYBOARD) && isKeyboardKey(ev->code)) {
       handleKey(world, ev->code, ev->value, eventTime(ev));
     }
   } else if (ev->type == EV_REL && (kinds & PUGL_KMS_INPUT_MOUSE)) {

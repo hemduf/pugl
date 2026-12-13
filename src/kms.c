@@ -512,6 +512,11 @@ puglKmsPresent(PuglView* const view, const uint32_t fbId)
 
     puglKmsAddCursorProps(world, &request);
     int ret = puglKmsAtomicCommit(impl->drm.fd, &request, flags);
+    if (ret && errno == EBUSY) {
+      puglKmsCursorCommitted(world, false); // A lost flip is still running
+      return PUGL_FAILURE;
+    }
+
     if (ret && request.numProps > flipOnly.numProps) {
       // Flip without the cursor, which the driver doesn't accept
       request = flipOnly;
@@ -521,6 +526,8 @@ puglKmsPresent(PuglView* const view, const uint32_t fbId)
 
     if (ret) {
       impl->atomic = false; // Fall back to legacy flips (without a cursor)
+    } else {
+      puglKmsCursorCommitted(world, true);
     }
   }
 

@@ -20,6 +20,7 @@
 #include <drm/drm_fourcc.h>
 #include <drm/drm_mode.h>
 
+#include <errno.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -490,7 +491,8 @@ drawCursor(const PuglWorldInternals* const impl,
   double nx = 0.0;
   double ny = 0.0;
   cursorHotSpot(shape, &hx, &hy);
-  puglKmsUnrotatePoint(rotation, size, size, hx * unit, hy * unit, &nx, &ny);
+  puglKmsUnrotatePoint(
+    rotation, size, size, (hx * unit) + 0.5, (hy * unit) + 0.5, &nx, &ny);
 
   const double maxHot = size - 1.0;
   nx                  = nx < maxHot ? nx : maxHot;
@@ -656,6 +658,7 @@ prepareCursor(PuglWorldInternals* const impl)
 
   drawCursor(impl, &cursor->buffers[0], cursor->shape);
   cursor->front = 0U;
+  cursor->drawn = cursor->shape;
 
   // Use the first plane that the driver accepts
   for (size_t i = 0U; i < cursor->numPlanes; ++i) {
@@ -684,18 +687,9 @@ puglKmsUpdateCursor(PuglWorld* const world,
     return;
   }
 
-  if (shape != cursor->shape) {
-    if (cursor->ready) {
-      // Draw into the buffer that isn't shown, then flip to it
-      const unsigned back = cursor->front ^ 1U;
-      drawCursor(impl, &cursor->buffers[back], shape);
-      cursor->front = back;
-    }
-
-    cursor->shape = shape;
-  }
-
+  // The image is drawn when it is committed, once the other buffer is free
   cursor->dirty   = cursor->dirty || visible || cursor->shown;
+  cursor->shape   = shape;
   cursor->visible = visible;
 }
 
@@ -710,12 +704,32 @@ puglKmsAddCursorProps(PuglWorld* const world, PuglKmsAtomic* const request)
   }
 
   const bool visible = cursor->visible && prepareCursor(impl);
+  if (visible && cursor->drawn != cursor->shape) {
+    // Nothing is in flight, so the buffer that isn't shown is free
+    const unsigned back = cursor->front ^ 1U;
+    drawCursor(impl, &cursor->buffers[back], cursor->shape);
+    cursor->front = back;
+    cursor->drawn = cursor->shape;
+  }
+
   if (visible || cursor->shown) {
     addPlane(impl, request, visible);
   }
 
-  cursor->shown = visible;
-  cursor->dirty = false;
+  cursor->showing = visible;
+  cursor->dirty   = false;
+}
+
+void
+puglKmsCursorCommitted(PuglWorld* const world, const bool success)
+{
+  PuglKmsCursor* const cursor = &world->impl->cursor;
+
+  if (success) {
+    cursor->shown = cursor->showing;
+  } else {
+    cursor->dirty = true; // Try again with the next commit
+  }
 }
 
 void
@@ -724,9 +738,9 @@ puglKmsAbandonCursor(PuglWorld* const world, PuglKmsAtomic* const request)
   PuglWorldInternals* const impl   = world->impl;
   PuglKmsCursor* const      cursor = &impl->cursor;
 
-  cursor->failed = true;
-  cursor->shown  = false;
-  cursor->dirty  = false;
+  cursor->failed  = true;
+  cursor->showing = false;
+  cursor->dirty   = false;
   addPlane(impl, request, false);
 }
 
@@ -748,6 +762,11 @@ puglKmsFlushCursor(PuglWorld* const world)
   }
 
   int ret = puglKmsAtomicCommit(impl->drm.fd, &request, flags);
+  if (ret && errno == EBUSY) {
+    puglKmsCursorCommitted(world, false); // A flip is still in progress
+    return;
+  }
+
   if (ret) {
     // Give up on the cursor (rather than retry every update), and remove it
     const PuglKmsAtomic empty = {{0U}, {0U}, {0U}, {0U}, 0U, 0U};
@@ -756,6 +775,7 @@ puglKmsFlushCursor(PuglWorld* const world)
     ret = puglKmsAtomicCommit(impl->drm.fd, &request, flags);
   }
 
+  puglKmsCursorCommitted(world, !ret);
   impl->commitPending = !ret;
 }
 
