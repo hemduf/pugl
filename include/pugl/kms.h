@@ -30,6 +30,17 @@ PUGL_BEGIN_DECLS
 
    - `PUGL_KMS_SCALE`: scale factor reported to views (1.0 by default).
 
+   - `PUGL_KMS_INPUT`: `0` to ignore input devices, or `1` to use them even in
+     a headless world.  By default, they are used only with a display.
+
+   Input devices are touch screens, keyboards, and mice, which are also found
+   when they are plugged in later (by USB or Bluetooth, for example).  The
+   keyboard layout is set with the usual XKB variables, like
+   `XKB_DEFAULT_LAYOUT` (for example `fr`), and dead keys follow the compose
+   sequences of the locale.  Keyboards and mice are grabbed, so a console on
+   the display doesn't receive their input as well.  The mouse cursor is shown
+   on a hardware plane, when the display has one that is free.
+
    In a headless world, views keep the size they are given, nothing is shown,
    and only the stub backend can draw.
 

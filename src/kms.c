@@ -23,7 +23,6 @@
 #include <drm/drm.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_mode.h>
-#include <linux/input.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -63,13 +62,6 @@ puglKmsIoctl(const int fd, const unsigned long request, void* const arg)
   } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
 
   return ret;
-}
-
-static bool
-testBit(const unsigned long* const bits, const unsigned bit)
-{
-  const unsigned width = 8U * (unsigned)sizeof(unsigned long);
-  return (bits[bit / width] >> (bit % width)) & 1UL;
 }
 
 static unsigned
@@ -236,14 +228,16 @@ chooseOutput(PuglWorldInternals* const             impl,
       continue;
     }
 
-    const uint32_t crtcId =
-      findCrtc(fd,
-               &conn,
-               connEncs,
-               crtcs,
-               numCrtcs < res->count_crtcs ? numCrtcs : res->count_crtcs);
+    const uint32_t usableCrtcs =
+      numCrtcs < res->count_crtcs ? numCrtcs : res->count_crtcs;
+    const uint32_t crtcId = findCrtc(fd, &conn, connEncs, crtcs, usableCrtcs);
     if (!crtcId) {
       continue;
+    }
+
+    uint32_t crtcIndex = 0U;
+    while (crtcIndex < usableCrtcs && crtcs[crtcIndex] != crtcId) {
+      ++crtcIndex;
     }
 
     // Use the preferred mode, or the first one
@@ -257,7 +251,9 @@ chooseOutput(PuglWorldInternals* const             impl,
 
     impl->connectorId  = conns[i];
     impl->crtcId       = crtcId;
+    impl->crtcIndex    = crtcIndex;
     impl->mode         = modes[chosen];
+    impl->mmWidth      = conn.mm_width;
     impl->nativeWidth  = modes[chosen].hdisplay;
     impl->nativeHeight = modes[chosen].vdisplay;
     impl->refreshRate  = modes[chosen].vrefresh;
@@ -358,27 +354,22 @@ puglKmsNativeToLogical(const PuglWorld* const world,
                        double* const          ly)
 {
   const PuglWorldInternals* const impl = world->impl;
-  const double                    nw   = (double)impl->nativeWidth;
-  const double                    nh   = (double)impl->nativeHeight;
 
-  switch (impl->rotation) {
-  case 90:
-    *lx = ny;
-    *ly = nw - nx;
-    break;
-  case 180:
-    *lx = nw - nx;
-    *ly = nh - ny;
-    break;
-  case 270:
-    *lx = nh - ny;
-    *ly = nx;
-    break;
-  default:
-    *lx = nx;
-    *ly = ny;
-    break;
-  }
+  puglKmsRotatePoint(
+    impl->rotation, impl->nativeWidth, impl->nativeHeight, nx, ny, lx, ly);
+}
+
+void
+puglKmsLogicalToNative(const PuglWorld* const world,
+                       const double           lx,
+                       const double           ly,
+                       double* const          nx,
+                       double* const          ny)
+{
+  const PuglWorldInternals* const impl = world->impl;
+
+  puglKmsUnrotatePoint(
+    impl->rotation, impl->nativeWidth, impl->nativeHeight, lx, ly, nx, ny);
 }
 
 PuglStatus
@@ -421,6 +412,8 @@ static void
 completeFlip(PuglWorld* const world)
 {
   PuglView* const view = world->impl->flipView;
+
+  world->impl->commitPending = false;
   if (view) {
     world->impl->flipView   = NULL;
     view->impl->flipPending = false;
@@ -451,11 +444,11 @@ handleDrmEvents(PuglWorld* const world)
   }
 }
 
-/// Wait until any pending page flip has completed
+/// Wait until any pending page flip (or cursor update) has completed
 static void
 waitFlip(PuglWorld* const world)
 {
-  while (world->impl->flipView) {
+  while (world->impl->commitPending) {
     struct pollfd pfd = {world->impl->drm.fd, POLLIN, 0};
     const int     ret = poll(&pfd, 1, PUGL_KMS_FLIP_TIMEOUT_MS);
     if (ret < 0 && errno == EINTR) {
@@ -484,7 +477,7 @@ puglKmsPresent(PuglView* const view, const uint32_t fbId)
     return PUGL_SUCCESS;
   }
 
-  // There is only one CRTC, so only one flip at a time
+  // There is only one CRTC, so only one commit at a time
   waitFlip(world);
 
   if (!impl->crtcSet) {
@@ -508,15 +501,41 @@ puglKmsPresent(PuglView* const view, const uint32_t fbId)
     return PUGL_SUCCESS;
   }
 
-  struct drm_mode_crtc_page_flip flip = {0};
-  flip.crtc_id                        = impl->crtcId;
-  flip.fb_id                          = fbId;
-  flip.flags                          = DRM_MODE_PAGE_FLIP_EVENT;
-  flip.user_data                      = (uint64_t)(uintptr_t)view;
-  if (puglKmsIoctl(impl->drm.fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip)) {
-    return PUGL_FAILURE;
+  if (impl->atomic) {
+    // Flip with an atomic commit that also moves the cursor
+    PuglKmsAtomic             request = {{0U}, {0U}, {0U}, {0U}, 0U, 0U};
+    const PuglKmsPlane* const primary = &impl->cursor.primary;
+    puglKmsAtomicAdd(
+      &request, primary->id, primary->props[PUGL_KMS_PROP_FB_ID], fbId);
+    const PuglKmsAtomic flipOnly = request;
+    const uint32_t flags = DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT;
+
+    puglKmsAddCursorProps(world, &request);
+    int ret = puglKmsAtomicCommit(impl->drm.fd, &request, flags);
+    if (ret && request.numProps > flipOnly.numProps) {
+      // Flip without the cursor, which the driver doesn't accept
+      request = flipOnly;
+      puglKmsAbandonCursor(world, &request);
+      ret = puglKmsAtomicCommit(impl->drm.fd, &request, flags);
+    }
+
+    if (ret) {
+      impl->atomic = false; // Fall back to legacy flips (without a cursor)
+    }
   }
 
+  if (!impl->atomic) {
+    struct drm_mode_crtc_page_flip flip = {0};
+    flip.crtc_id                        = impl->crtcId;
+    flip.fb_id                          = fbId;
+    flip.flags                          = DRM_MODE_PAGE_FLIP_EVENT;
+    flip.user_data                      = (uint64_t)(uintptr_t)view;
+    if (puglKmsIoctl(impl->drm.fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip)) {
+      return PUGL_FAILURE;
+    }
+  }
+
+  impl->commitPending     = true;
   impl->flipView          = view;
   impl->scanoutView       = view;
   view->impl->flipPending = true;
@@ -533,427 +552,11 @@ puglKmsReleaseOutput(PuglView* const view)
   }
 
   if (impl->scanoutView == view) {
-    // Removing the framebuffer on screen turns the CRTC off
+    // Removing the framebuffer on screen turns the CRTC off, cursor first
+    waitFlip(view->world);
+    puglKmsDetachCursor(view->world);
     impl->scanoutView = NULL;
     impl->crtcSet     = false;
-  }
-}
-
-// Input
-
-static void
-loadTouchState(PuglKmsTouch* touch);
-
-static PuglKmsTouch*
-openTouch(const char* const path, const unsigned index)
-{
-  const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-  if (fd < 0) {
-    return NULL;
-  }
-
-  unsigned long        props[(INPUT_PROP_CNT + 63) / 64] = {0};
-  unsigned long        absBits[(ABS_CNT + 63) / 64]      = {0};
-  struct input_absinfo xInfo                             = {0};
-  struct input_absinfo yInfo                             = {0};
-
-  if (puglKmsIoctl(fd, EVIOCGPROP(sizeof(props)), props) < 0 ||
-      puglKmsIoctl(fd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits) < 0 ||
-      !testBit(props, INPUT_PROP_DIRECT) || !testBit(absBits, ABS_MT_SLOT) ||
-      !testBit(absBits, ABS_MT_TRACKING_ID) ||
-      !testBit(absBits, ABS_MT_POSITION_X) ||
-      !testBit(absBits, ABS_MT_POSITION_Y) ||
-      puglKmsIoctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &xInfo) < 0 ||
-      puglKmsIoctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &yInfo) < 0 ||
-      xInfo.maximum <= xInfo.minimum || yInfo.maximum <= yInfo.minimum) {
-    close(fd);
-    return NULL;
-  }
-
-  // Use the same clock as puglGetTime() for event times
-  int clockId = CLOCK_MONOTONIC;
-  puglKmsIoctl(fd, EVIOCSCLOCKID, &clockId);
-
-  PuglKmsTouch* const touch = (PuglKmsTouch*)calloc(1, sizeof(PuglKmsTouch));
-  if (!touch) {
-    close(fd);
-    return NULL;
-  }
-
-  touch->source.type = PUGL_KMS_SOURCE_TOUCH;
-  touch->source.fd   = fd;
-  touch->index       = index;
-  touch->minX        = xInfo.minimum;
-  touch->maxX        = xInfo.maximum;
-  touch->minY        = yInfo.minimum;
-  touch->maxY        = yInfo.maximum;
-  touch->numSlots    = PUGL_KMS_MAX_SLOTS;
-  for (unsigned s = 0U; s < PUGL_KMS_MAX_SLOTS; ++s) {
-    touch->slots[s].trackingId = -1;
-    touch->slots[s].lastId     = -1;
-    touch->slots[s].ignoredId  = -1;
-  }
-
-  // Start from the device's state, ignoring contacts that began before
-  loadTouchState(touch);
-  for (unsigned s = 0U; s < PUGL_KMS_MAX_SLOTS; ++s) {
-    touch->slots[s].ignoredId = touch->slots[s].trackingId;
-    touch->slots[s].moved     = false;
-  }
-
-  return touch;
-}
-
-/**
-   Return true if sysfs shows that an input device is not a direct device.
-
-   This avoids opening devices that are not touch screens, which may belong to
-   another program.  If sysfs can't tell, the device is opened and checked.
-*/
-static bool
-isIndirectInput(const unsigned index)
-{
-  char path[64] = {0};
-  snprintf(
-    path, sizeof(path), "/sys/class/input/event%u/device/properties", index);
-
-  FILE* const file = fopen(path, "re");
-  if (!file) {
-    return false;
-  }
-
-  unsigned long props = 0U;
-  const int     n     = fscanf(file, "%lx", &props);
-  fclose(file);
-
-  return n == 1 && !(props & (1UL << INPUT_PROP_DIRECT));
-}
-
-static void
-openInputs(PuglWorld* const world)
-{
-  PuglWorldInternals* const impl = world->impl;
-
-  for (unsigned i = 0U; i < PUGL_KMS_MAX_DEVICES; ++i) {
-    if (isIndirectInput(i)) {
-      continue;
-    }
-
-    char path[32] = {0};
-    snprintf(path, sizeof(path), "/dev/input/event%u", i);
-
-    PuglKmsTouch* const touch = openTouch(path, (unsigned)impl->numTouches);
-    if (!touch) {
-      continue;
-    }
-
-    PuglKmsTouch** const touches = (PuglKmsTouch**)realloc(
-      impl->touches, (impl->numTouches + 1U) * sizeof(PuglKmsTouch*));
-    if (!touches || addSource(world, &touch->source)) {
-      close(touch->source.fd);
-      free(touch);
-      if (touches) {
-        impl->touches = touches;
-      }
-      continue;
-    }
-
-    impl->touches                     = touches;
-    impl->touches[impl->numTouches++] = touch;
-  }
-}
-
-static PuglPointerId
-contactId(const PuglKmsTouch* const touch, const int trackingId)
-{
-  return ((PuglPointerId)(touch->index + 1U) << 16U) |
-         ((PuglPointerId)trackingId & 0xFFFFU);
-}
-
-static void
-contactPosition(const PuglWorld* const    world,
-                const PuglKmsTouch* const touch,
-                const PuglKmsSlot* const  slot,
-                double* const             x,
-                double* const             y)
-{
-  const PuglWorldInternals* const impl = world->impl;
-
-  const double nx = (double)(slot->x - touch->minX) * impl->nativeWidth /
-                    (double)(touch->maxX - touch->minX + 1);
-  const double ny = (double)(slot->y - touch->minY) * impl->nativeHeight /
-                    (double)(touch->maxY - touch->minY + 1);
-
-  puglKmsNativeToLogical(world, nx, ny, x, y);
-}
-
-static void
-dispatchEmulatedMouse(PuglView* const     view,
-                      const PuglEventType type,
-                      const double        time,
-                      const double        x,
-                      const double        y)
-{
-  PuglEvent event = {{PUGL_NOTHING, 0U}};
-
-  if (type == PUGL_BUTTON_PRESS || type == PUGL_BUTTON_RELEASE) {
-    event.button = (PuglButtonEvent){type, 0U, time, x, y, x, y, 0U, 0U};
-  } else if (type == PUGL_MOTION) {
-    event.motion = (PuglMotionEvent){PUGL_MOTION, 0U, time, x, y, x, y, 0U};
-  } else {
-    event.crossing =
-      (PuglCrossingEvent){type, 0U, time, x, y, x, y, 0U, PUGL_CROSSING_NORMAL};
-  }
-
-  puglDispatchEvent(view, &event);
-}
-
-/// Dispatch a contact change, with mouse events for the primary contact
-static void
-dispatchContact(PuglWorld* const    world,
-                const PuglEventType type,
-                const PuglPointerId id,
-                const double        time,
-                const double        x,
-                const double        y)
-{
-  PuglWorldInternals* const impl = world->impl;
-
-  if (type == PUGL_POINTER_DOWN) {
-    if (!impl->numContacts++) {
-      impl->primaryPointer = id;
-    }
-  }
-
-  const bool primary = id == impl->primaryPointer;
-
-  if (type == PUGL_POINTER_UP || type == PUGL_POINTER_CANCEL) {
-    if (impl->numContacts) {
-      --impl->numContacts;
-    }
-
-    if (primary) {
-      impl->primaryPointer = PUGL_POINTER_ID_NONE;
-    }
-  }
-
-  PuglView* const view = impl->activeView;
-  if (!view || view->stage < PUGL_VIEW_STAGE_CONFIGURED) {
-    return;
-  }
-
-  PuglEvent event = {{PUGL_NOTHING, 0U}};
-  event.pointer   = (PuglPointerEvent){
-    type,
-    0U,
-    time,
-    x,
-    y,
-    0U,
-    id,
-    PUGL_POINTER_TOUCH,
-    primary ? (PuglPointerFlags)PUGL_POINTER_IS_PRIMARY : 0U,
-    (double)NAN,
-    (double)NAN,
-    (double)NAN,
-  };
-
-  puglDispatchEvent(view, &event);
-
-  if (primary && view == impl->activeView) {
-    if (type == PUGL_POINTER_DOWN) {
-      dispatchEmulatedMouse(view, PUGL_POINTER_IN, time, x, y);
-      dispatchEmulatedMouse(view, PUGL_BUTTON_PRESS, time, x, y);
-    } else if (type == PUGL_POINTER_MOVE) {
-      dispatchEmulatedMouse(view, PUGL_MOTION, time, x, y);
-    } else {
-      dispatchEmulatedMouse(view, PUGL_BUTTON_RELEASE, time, x, y);
-      dispatchEmulatedMouse(view, PUGL_POINTER_OUT, time, x, y);
-    }
-  }
-}
-
-/// Cancel every active contact of a touch device
-static void
-cancelContacts(PuglWorld* const world, PuglKmsTouch* const touch)
-{
-  const double time = puglGetTime(world);
-
-  for (unsigned s = 0U; s < PUGL_KMS_MAX_SLOTS; ++s) {
-    PuglKmsSlot* const slot = &touch->slots[s];
-    if (slot->lastId >= 0) {
-      double x = 0.0;
-      double y = 0.0;
-      contactPosition(world, touch, slot, &x, &y);
-      const int id    = slot->lastId;
-      slot->lastId    = -1;
-      slot->ignoredId = id; // The finger may stay down, but is done here
-      dispatchContact(
-        world, PUGL_POINTER_CANCEL, contactId(touch, id), time, x, y);
-    }
-  }
-}
-
-/// Return the index of a slot, or PUGL_KMS_MAX_SLOTS to ignore it
-static unsigned
-slotIndex(const int value)
-{
-  return (value < 0 || (unsigned)value >= PUGL_KMS_MAX_SLOTS)
-           ? PUGL_KMS_MAX_SLOTS
-           : (unsigned)value;
-}
-
-/// Set one multitouch axis of a slot
-static void
-setSlotValue(PuglKmsSlot* const slot, const unsigned code, const int value)
-{
-  switch (code) {
-  case ABS_MT_TRACKING_ID:
-    slot->trackingId = value;
-    break;
-  case ABS_MT_POSITION_X:
-    slot->x     = value;
-    slot->moved = true;
-    break;
-  case ABS_MT_POSITION_Y:
-    slot->y     = value;
-    slot->moved = true;
-    break;
-  default:
-    break;
-  }
-}
-
-/// Load the state of all slots and the current slot from the device
-static void
-loadTouchState(PuglKmsTouch* const touch)
-{
-  struct input_absinfo slotInfo = {0, 0, 0, 0, 0, 0};
-  if (puglKmsIoctl(touch->source.fd, EVIOCGABS(ABS_MT_SLOT), &slotInfo) < 0) {
-    return;
-  }
-
-  touch->numSlots = (slotInfo.maximum < 0) ? 1U
-                    : ((unsigned)slotInfo.maximum >= PUGL_KMS_MAX_SLOTS)
-                      ? PUGL_KMS_MAX_SLOTS
-                      : (unsigned)slotInfo.maximum + 1U;
-
-  touch->slot = slotIndex(slotInfo.value);
-
-  struct {
-    uint32_t code;
-    int32_t  values[PUGL_KMS_MAX_SLOTS];
-  } request = {0, {0}};
-
-  static const uint32_t codes[] = {
-    ABS_MT_TRACKING_ID, ABS_MT_POSITION_X, ABS_MT_POSITION_Y};
-
-  for (unsigned c = 0U; c < 3U; ++c) {
-    // The kernel fills only the slots the device has, so others stay empty
-    request.code = codes[c];
-    for (unsigned s = 0U; s < PUGL_KMS_MAX_SLOTS; ++s) {
-      request.values[s] = (codes[c] == ABS_MT_TRACKING_ID) ? -1 : 0;
-    }
-
-    const size_t size =
-      sizeof(request.code) + (touch->numSlots * sizeof(request.values[0]));
-    if (puglKmsIoctl(touch->source.fd, EVIOCGMTSLOTS(size), &request) < 0) {
-      continue;
-    }
-
-    for (unsigned s = 0U; s < PUGL_KMS_MAX_SLOTS; ++s) {
-      PuglKmsSlot* const slot  = &touch->slots[s];
-      const int          value = s < touch->numSlots ? request.values[s] : -1;
-      setSlotValue(slot, codes[c], value);
-    }
-  }
-}
-
-/// Dispatch the changes of a complete touch frame (after SYN_REPORT)
-static void
-touchFrame(PuglWorld* const world, PuglKmsTouch* const touch, const double time)
-{
-  // Ended contacts first, so a reused slot reports up before down
-  for (unsigned s = 0U; s < PUGL_KMS_MAX_SLOTS; ++s) {
-    PuglKmsSlot* const slot = &touch->slots[s];
-    if (slot->lastId >= 0 && slot->trackingId != slot->lastId) {
-      double x = 0.0;
-      double y = 0.0;
-      contactPosition(world, touch, slot, &x, &y);
-
-      // Update first, since the handler may cancel contacts by switching view
-      const int id = slot->lastId;
-      slot->lastId = -1;
-      dispatchContact(world, PUGL_POINTER_UP, contactId(touch, id), time, x, y);
-    }
-  }
-
-  for (unsigned s = 0U; s < PUGL_KMS_MAX_SLOTS; ++s) {
-    PuglKmsSlot* const slot  = &touch->slots[s];
-    const bool         moved = slot->moved;
-
-    slot->moved = false;
-    if (slot->trackingId != slot->ignoredId) {
-      slot->ignoredId = -1; // The ignored contact has ended
-    }
-
-    if (slot->trackingId < 0 || slot->trackingId == slot->ignoredId) {
-      continue;
-    }
-
-    double x = 0.0;
-    double y = 0.0;
-    contactPosition(world, touch, slot, &x, &y);
-
-    const PuglPointerId id = contactId(touch, slot->trackingId);
-    if (slot->trackingId != slot->lastId) {
-      slot->lastId = slot->trackingId; // First, as for an ended contact
-      dispatchContact(world, PUGL_POINTER_DOWN, id, time, x, y);
-    } else if (moved) {
-      dispatchContact(world, PUGL_POINTER_MOVE, id, time, x, y);
-    }
-  }
-}
-
-static void
-handleTouch(PuglWorld* const world, PuglKmsTouch* const touch)
-{
-  struct input_event events[64];
-
-  for (;;) {
-    const ssize_t len = read(touch->source.fd, events, sizeof(events));
-    if (len < (ssize_t)sizeof(struct input_event)) {
-      break;
-    }
-
-    const size_t count = (size_t)len / sizeof(struct input_event);
-    for (size_t i = 0U; i < count; ++i) {
-      const struct input_event* const ev = &events[i];
-
-      if (touch->dropped) {
-        // Discard everything up to the next report, then resynchronize
-        if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
-          touch->dropped = false;
-          loadTouchState(touch);
-          touchFrame(world, touch, puglGetTime(world));
-        }
-        continue;
-      }
-
-      if (ev->type == EV_ABS && ev->code == ABS_MT_SLOT) {
-        touch->slot = slotIndex(ev->value);
-      } else if (ev->type == EV_ABS && touch->slot < PUGL_KMS_MAX_SLOTS) {
-        setSlotValue(&touch->slots[touch->slot], ev->code, ev->value);
-      } else if (ev->type == EV_SYN) {
-        if (ev->code == SYN_DROPPED) {
-          touch->dropped = true;
-        } else if (ev->code == SYN_REPORT) {
-          const double time =
-            (double)ev->input_event_sec + ((double)ev->input_event_usec / 1e6);
-          touchFrame(world, touch, time);
-        }
-      }
-    }
   }
 }
 
@@ -971,6 +574,7 @@ puglInitWorldInternals(PuglWorld* const     world,
 {
   PuglWorldInternals* const impl   = world->impl;
   const char* const         device = getenv("PUGL_KMS_DEVICE");
+  const char* const         input  = getenv("PUGL_KMS_INPUT");
   PuglStatus                st     = PUGL_SUCCESS;
 
   impl->native.drmFd  = -1;
@@ -979,6 +583,8 @@ puglInitWorldInternals(PuglWorld* const     world,
   impl->drm.fd        = -1;
   impl->wake.type     = PUGL_KMS_SOURCE_WAKE;
   impl->wake.fd       = -1;
+  impl->hotplug.type  = PUGL_KMS_SOURCE_HOTPLUG;
+  impl->hotplug.fd    = -1;
   impl->rotation      = envRotation();
   impl->scaleFactor   = envScale();
   impl->headless      = device && !strcmp(device, "none");
@@ -990,8 +596,14 @@ puglInitWorldInternals(PuglWorld* const     world,
     return st ? st : PUGL_UNKNOWN_ERROR;
   }
 
+  // Input devices are used with a display, or when asked for
+  const bool useInput = input ? strcmp(input, "0") != 0 : !impl->headless;
+
   if (impl->headless) {
     impl->rotation = 0U;
+    if (useInput) {
+      puglKmsOpenInputs(world);
+    }
     return PUGL_SUCCESS;
   }
 
@@ -1012,7 +624,11 @@ puglInitWorldInternals(PuglWorld* const     world,
     impl->height = impl->nativeHeight;
   }
 
-  openInputs(world);
+  puglKmsInitCursor(world);
+  if (useInput) {
+    puglKmsOpenInputs(world);
+  }
+
   return PUGL_SUCCESS;
 }
 
@@ -1043,10 +659,7 @@ puglFreeWorldInternals(PuglWorld* const world)
     free(impl->timers[i]);
   }
 
-  for (size_t i = 0U; i < impl->numTouches; ++i) {
-    close(impl->touches[i]->source.fd);
-    free(impl->touches[i]);
-  }
+  puglKmsCloseInputs(world);
 
   while (impl->queueHead) {
     PuglKmsQueued* const next = impl->queueHead->next;
@@ -1055,6 +668,8 @@ puglFreeWorldInternals(PuglWorld* const world)
   }
 
   if (impl->drm.fd >= 0) {
+    waitFlip(world);
+    puglKmsFreeCursor(world);
     puglKmsIoctl(impl->drm.fd, DRM_IOCTL_DROP_MASTER, NULL);
     close(impl->drm.fd);
   }
@@ -1068,7 +683,6 @@ puglFreeWorldInternals(PuglWorld* const world)
   }
 
   free(impl->timers);
-  free(impl->touches);
   free(impl->clipboard.data);
   free(impl->clipboardType);
   free(impl);
@@ -1223,10 +837,7 @@ activate(PuglWorld* const world, PuglView* const next)
   }
 
   if (prev) {
-    // Contacts on the previous view will never end there
-    for (size_t i = 0U; i < impl->numTouches; ++i) {
-      cancelContacts(world, impl->touches[i]);
-    }
+    puglKmsLeaveView(world, prev);
   }
 
   impl->activeView = next;
@@ -1238,6 +849,10 @@ activate(PuglWorld* const world, PuglView* const next)
     }
     dispatchConfigure(prev);
   }
+
+  puglKmsUpdateCursor(world,
+                      next ? next->impl->cursor : PUGL_CURSOR_ARROW,
+                      next && impl->cursor.visible);
 
   if (next) {
     dispatchConfigure(next);
@@ -1554,11 +1169,26 @@ puglIsTextInputActive(const PuglView* const PUGL_UNUSED(view))
 }
 
 PuglStatus
-puglSetCursor(PuglView* const PUGL_UNUSED(view), const PuglCursor cursor)
+puglSetCursor(PuglView* const view, const PuglCursor cursor)
 {
-  return ((unsigned)cursor > (unsigned)PUGL_CURSOR_ALL_SCROLL)
-           ? PUGL_BAD_PARAMETER
-           : PUGL_UNSUPPORTED; // There is no pointer to show
+  PuglWorld* const          world = view->world;
+  PuglWorldInternals* const impl  = world->impl;
+
+  if ((unsigned)cursor > (unsigned)PUGL_CURSOR_ALL_SCROLL) {
+    return PUGL_BAD_PARAMETER;
+  }
+
+  if (!impl->atomic) {
+    return PUGL_UNSUPPORTED; // There is no plane to show a cursor on
+  }
+
+  view->impl->cursor = cursor;
+  if (view == impl->activeView) {
+    puglKmsUpdateCursor(world, cursor, impl->cursor.visible);
+    signalWake(world);
+  }
+
+  return PUGL_SUCCESS;
 }
 
 // Timers
@@ -1902,8 +1532,9 @@ handleSource(PuglWorld* const world, void* const data)
   case PUGL_KMS_SOURCE_DRM:
     handleDrmEvents(world);
     break;
-  case PUGL_KMS_SOURCE_TOUCH:
-    handleTouch(world, (PuglKmsTouch*)data);
+  case PUGL_KMS_SOURCE_INPUT:
+  case PUGL_KMS_SOURCE_HOTPLUG:
+    puglKmsHandleInput(world, source);
     break;
   case PUGL_KMS_SOURCE_TIMER:
     handleTimer((PuglKmsTimer*)data);
@@ -1966,6 +1597,7 @@ puglUpdateWorld(PuglWorld* const world, const double timeout)
   }
 
   st1 = flushExposures(world);
+  puglKmsFlushCursor(world);
   return st0 ? st0 : st1;
 }
 

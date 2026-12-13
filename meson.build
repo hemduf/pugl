@@ -274,11 +274,20 @@ elif is_kms
     error('The KMS platform requires Linux')
   endif
 
+  xkbcommon_dep = dependency(
+    'xkbcommon',
+    include_type: 'system',
+    required: false,
+  )
+  if not xkbcommon_dep.found()
+    xkbcommon_dep = cc.find_library('xkbcommon')
+  endif
+
   platform = 'kms'
-  platform_sources = files('src/kms.c')
+  platform_sources = files('src/kms.c', 'src/kms_cursor.c', 'src/kms_input.c')
   gl_backend_deps += [opengl_dep]
   platform_args = ['-D_POSIX_C_SOURCE=200809L']
-  core_deps = [m_dep]
+  core_deps = [m_dep, xkbcommon_dep]
   backend_extension = '.c'
   soversion = meson.project_version().split('.')[0]
 

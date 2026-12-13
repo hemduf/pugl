@@ -9,7 +9,11 @@
   the top left, a green one at the top right, and a blue one at the bottom
   left, so the orientation of the display can be checked.  Each finger on the
   screen draws a disc (a square with OpenGL), and every contact is printed.
-  The program quits after the given number of seconds (30 by default).
+
+  With a mouse, each click draws a small cross where it happened, which the
+  tip of the cursor should touch.  Keys F1 to F10 change the cursor shape.
+  Keys and text from keyboards are printed, and Escape quits.  The program
+  also quits after the given number of seconds (30 by default).
 
     pugl_kms_touch_demo [-g] [SECONDS]
 */
@@ -45,6 +49,9 @@ typedef struct {
   Contact    contacts[MAX_CONTACTS];
   unsigned   numContacts;
   unsigned   frames;
+  double     clickX;
+  double     clickY;
+  bool       clicked;
   bool       gl;
   bool       quit;
 } PuglKmsTouchDemoApp;
@@ -93,6 +100,13 @@ drawGl(PuglKmsTouchDemoApp* const app)
     const int y = (int)app->contacts[i].y;
     glFillRect(size, x - 40, y - 40, x + 40, y + 40, 0x00F0F0F0U);
     glFillRect(size, x - 5, y - 5, x + 5, y + 5, 0x00E04040U);
+  }
+
+  if (app->clicked) {
+    const int x = (int)app->clickX;
+    const int y = (int)app->clickY;
+    glFillRect(size, x - 12, y, x + 13, y + 1, 0x00FFD040U);
+    glFillRect(size, x, y - 12, x + 1, y + 13, 0x00FFD040U);
   }
 
   glDisable(GL_SCISSOR_TEST);
@@ -168,6 +182,13 @@ draw(PuglKmsTouchDemoApp* const app)
     fillDisc(image, contact->x, contact->y, 6.0, 0x00E04040U);
   }
 
+  if (app->clicked) {
+    const int x = (int)app->clickX;
+    const int y = (int)app->clickY;
+    fillRect(image, x - 12, y, x + 13, y + 1, 0x00FFD040U);
+    fillRect(image, x, y - 12, x + 1, y + 13, 0x00FFD040U);
+  }
+
   ++app->frames;
 }
 
@@ -224,6 +245,30 @@ onPointer(PuglKmsTouchDemoApp* const app, const PuglPointerEvent* const event)
   puglObscureView(app->view);
 }
 
+static void
+onKey(PuglKmsTouchDemoApp* const app, const PuglKeyEvent* const event)
+{
+  printf("%s keycode %u key 0x%04X mods 0x%X\n",
+         event->type == PUGL_KEY_PRESS ? "press  " : "release",
+         (unsigned)event->keycode,
+         (unsigned)event->key,
+         (unsigned)event->state);
+  fflush(stdout);
+
+  if (event->type != PUGL_KEY_PRESS) {
+    return;
+  }
+
+  if (event->key == PUGL_KEY_ESCAPE) {
+    app->quit = true;
+  } else if (event->key >= PUGL_KEY_F1 && event->key <= PUGL_KEY_F10) {
+    const PuglCursor cursor = (PuglCursor)(event->key - PUGL_KEY_F1);
+    const PuglStatus st     = puglSetCursor(app->view, cursor);
+    printf("cursor %u: %s\n", (unsigned)cursor, puglStrerror(st));
+    fflush(stdout);
+  }
+}
+
 static PuglStatus
 onEvent(PuglView* const view, const PuglEvent* const event)
 {
@@ -253,6 +298,48 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   case PUGL_POINTER_CANCEL:
     onPointer(app, &event->pointer);
     break;
+  case PUGL_KEY_PRESS:
+  case PUGL_KEY_RELEASE:
+    onKey(app, &event->key);
+    break;
+  case PUGL_TEXT:
+    printf("text \"%s\" U+%04X\n",
+           event->text.string,
+           (unsigned)event->text.character);
+    fflush(stdout);
+    break;
+  case PUGL_POINTER_IN:
+  case PUGL_POINTER_OUT:
+    printf("pointer %s at %.0f %.0f\n",
+           event->type == PUGL_POINTER_IN ? "in " : "out",
+           event->crossing.x,
+           event->crossing.y);
+    fflush(stdout);
+    break;
+  case PUGL_BUTTON_PRESS:
+  case PUGL_BUTTON_RELEASE:
+    printf("button %u %s at %.0f %.0f mods 0x%X\n",
+           event->button.button,
+           event->type == PUGL_BUTTON_PRESS ? "press" : "release",
+           event->button.x,
+           event->button.y,
+           (unsigned)event->button.state);
+    fflush(stdout);
+    if (event->type == PUGL_BUTTON_PRESS) {
+      app->clickX  = event->button.x;
+      app->clickY  = event->button.y;
+      app->clicked = true;
+      puglObscureView(view);
+    }
+    break;
+  case PUGL_SCROLL:
+    printf("scroll %.0f %.0f at %.0f %.0f\n",
+           event->scroll.dx,
+           event->scroll.dy,
+           event->scroll.x,
+           event->scroll.y);
+    fflush(stdout);
+    break;
   case PUGL_TIMER:
   case PUGL_CLOSE:
     app->quit = true;
@@ -268,7 +355,7 @@ int
 main(int argc, char** argv)
 {
   PuglKmsTouchDemoApp app = {
-    NULL, NULL, {{0U, 0.0, 0.0}}, 0U, 0U, false, false};
+    NULL, NULL, {{0U, 0.0, 0.0}}, 0U, 0U, 0.0, 0.0, false, false, false};
 
   int a = 1;
   if (a < argc && !strcmp(argv[a], "-g")) {

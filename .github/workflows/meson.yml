@@ -70,7 +70,7 @@ jobs:
         run: |
           python -m pip install "meson==${MESON_VERSION}" "ninja==${NINJA_VERSION}"
           sudo apt-get update
-          sudo apt-get install -y libegl-dev libgbm-dev libgles-dev
+          sudo apt-get install -y libegl-dev libgbm-dev libgles-dev libxkbcommon-dev
       - name: Configure
         run: >-
           meson setup build
