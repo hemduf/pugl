@@ -66,30 +66,6 @@ puglKmsIoctl(const int fd, const unsigned long request, void* const arg)
 }
 
 static bool
-rectIsEmpty(const PuglKmsRect rect)
-{
-  return rect.x1 <= rect.x0 || rect.y1 <= rect.y0;
-}
-
-static PuglKmsRect
-rectUnion(const PuglKmsRect a, const PuglKmsRect b)
-{
-  if (rectIsEmpty(a)) {
-    return b;
-  }
-
-  if (rectIsEmpty(b)) {
-    return a;
-  }
-
-  const PuglKmsRect r = {a.x0 < b.x0 ? a.x0 : b.x0,
-                         a.y0 < b.y0 ? a.y0 : b.y0,
-                         a.x1 > b.x1 ? a.x1 : b.x1,
-                         a.y1 > b.y1 ? a.y1 : b.y1};
-  return r;
-}
-
-static bool
 testBit(const unsigned long* const bits, const unsigned bit)
 {
   const unsigned width = 8U * (unsigned)sizeof(unsigned long);
@@ -138,7 +114,8 @@ addSource(const PuglWorld* const world, PuglKmsSource* const source)
 {
   struct epoll_event event = {EPOLLIN, {.ptr = source}};
 
-  return epoll_ctl(world->impl->native.pollFd, EPOLL_CTL_ADD, source->fd, &event)
+  return epoll_ctl(
+           world->impl->native.pollFd, EPOLL_CTL_ADD, source->fd, &event)
            ? PUGL_UNKNOWN_ERROR
            : PUGL_SUCCESS;
 }
@@ -154,11 +131,11 @@ removeSource(const PuglWorld* const world, PuglKmsSource* const source)
 // Display
 
 static PuglStatus
-getConnector(const int                       fd,
-             const uint32_t                  connectorId,
-             struct drm_mode_get_connector*  connector,
+getConnector(const int                        fd,
+             const uint32_t                   connectorId,
+             struct drm_mode_get_connector*   connector,
              struct drm_mode_modeinfo** const modes,
-             uint32_t** const                encoders)
+             uint32_t** const                 encoders)
 {
   memset(connector, 0, sizeof(*connector));
   connector->connector_id = connectorId;
@@ -169,7 +146,7 @@ getConnector(const int                       fd,
   const uint32_t numModes    = connector->count_modes;
   const uint32_t numEncoders = connector->count_encoders;
 
-  *modes    = (struct drm_mode_modeinfo*)calloc(numModes + 1U,
+  *modes = (struct drm_mode_modeinfo*)calloc(numModes + 1U,
                                              sizeof(struct drm_mode_modeinfo));
   *encoders = (uint32_t*)calloc(numEncoders + 1U, sizeof(uint32_t));
   if (!*modes || !*encoders) {
@@ -233,46 +210,21 @@ findCrtc(const int                            fd,
   return 0U;
 }
 
-/// Find a connected output on the DRM device and choose its mode
+/// Choose the first connected connector with a mode and a usable CRTC
 static PuglStatus
-findOutput(PuglWorldInternals* const impl)
+chooseOutput(PuglWorldInternals* const             impl,
+             const struct drm_mode_card_res* const res,
+             const uint32_t* const                 crtcs,
+             const uint32_t                        numCrtcs,
+             const uint32_t* const                 conns,
+             const uint32_t                        numConns)
 {
-  const int                 fd        = impl->drm.fd;
-  struct drm_mode_card_res  res       = {0};
-  uint32_t*                 crtcs     = NULL;
-  uint32_t*                 conns     = NULL;
-  uint32_t*                 encs      = NULL;
-  PuglStatus                st        = PUGL_FAILURE;
-  struct drm_mode_modeinfo* modes     = NULL;
-  uint32_t*                 connEncs  = NULL;
+  const int                 fd       = impl->drm.fd;
+  PuglStatus                st       = PUGL_FAILURE;
+  struct drm_mode_modeinfo* modes    = NULL;
+  uint32_t*                 connEncs = NULL;
 
-  if (puglKmsIoctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) ||
-      !res.count_crtcs || !res.count_connectors) {
-    return PUGL_FAILURE;
-  }
-
-  const uint32_t numCrtcs = res.count_crtcs;
-  const uint32_t numConns = res.count_connectors;
-  const uint32_t numEncs  = res.count_encoders;
-
-  crtcs = (uint32_t*)calloc(numCrtcs, sizeof(uint32_t));
-  conns = (uint32_t*)calloc(numConns, sizeof(uint32_t));
-  encs  = (uint32_t*)calloc(numEncs + 1U, sizeof(uint32_t));
-  if (!crtcs || !conns || !encs) {
-    st = PUGL_NO_MEMORY;
-    goto done;
-  }
-
-  res.count_fbs        = 0U;
-  res.fb_id_ptr        = 0U;
-  res.crtc_id_ptr      = (uint64_t)(uintptr_t)crtcs;
-  res.connector_id_ptr = (uint64_t)(uintptr_t)conns;
-  res.encoder_id_ptr   = (uint64_t)(uintptr_t)encs;
-  if (puglKmsIoctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res)) {
-    goto done;
-  }
-
-  for (uint32_t i = 0U; i < numConns && i < res.count_connectors; ++i) {
+  for (uint32_t i = 0U; st && i < numConns && i < res->count_connectors; ++i) {
     struct drm_mode_get_connector conn = {0};
 
     free(modes);
@@ -285,9 +237,11 @@ findOutput(PuglWorldInternals* const impl)
     }
 
     const uint32_t crtcId =
-      findCrtc(fd, &conn, connEncs, crtcs, numCrtcs < res.count_crtcs
-                                             ? numCrtcs
-                                             : res.count_crtcs);
+      findCrtc(fd,
+               &conn,
+               connEncs,
+               crtcs,
+               numCrtcs < res->count_crtcs ? numCrtcs : res->count_crtcs);
     if (!crtcId) {
       continue;
     }
@@ -308,12 +262,45 @@ findOutput(PuglWorldInternals* const impl)
     impl->nativeHeight = modes[chosen].vdisplay;
     impl->refreshRate  = modes[chosen].vrefresh;
     st                 = PUGL_SUCCESS;
-    break;
   }
 
-done:
   free(modes);
   free(connEncs);
+  return st;
+}
+
+/// Find a connected output on the DRM device and choose its mode
+static PuglStatus
+findOutput(PuglWorldInternals* const impl)
+{
+  const int                fd  = impl->drm.fd;
+  struct drm_mode_card_res res = {0};
+
+  if (puglKmsIoctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) || !res.count_crtcs ||
+      !res.count_connectors) {
+    return PUGL_FAILURE;
+  }
+
+  const uint32_t  numCrtcs = res.count_crtcs;
+  const uint32_t  numConns = res.count_connectors;
+  const uint32_t  numEncs  = res.count_encoders;
+  uint32_t* const crtcs    = (uint32_t*)calloc(numCrtcs, sizeof(uint32_t));
+  uint32_t* const conns    = (uint32_t*)calloc(numConns, sizeof(uint32_t));
+  uint32_t* const encs     = (uint32_t*)calloc(numEncs + 1U, sizeof(uint32_t));
+  PuglStatus      st       = PUGL_NO_MEMORY;
+
+  if (crtcs && conns && encs) {
+    res.count_fbs        = 0U;
+    res.fb_id_ptr        = 0U;
+    res.crtc_id_ptr      = (uint64_t)(uintptr_t)crtcs;
+    res.connector_id_ptr = (uint64_t)(uintptr_t)conns;
+    res.encoder_id_ptr   = (uint64_t)(uintptr_t)encs;
+
+    st = puglKmsIoctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res)
+           ? PUGL_FAILURE
+           : chooseOutput(impl, &res, crtcs, numCrtcs, conns, numConns);
+  }
+
   free(encs);
   free(conns);
   free(crtcs);
@@ -409,8 +396,7 @@ puglKmsAddFramebuffer(const PuglWorld* const world,
   cmd.pixel_format            = DRM_FORMAT_XRGB8888;
   cmd.handles[0]              = handle;
   cmd.pitches[0]              = pitch;
-  if (modifier != DRM_FORMAT_MOD_INVALID &&
-      modifier != DRM_FORMAT_MOD_LINEAR) {
+  if (modifier != DRM_FORMAT_MOD_INVALID && modifier != DRM_FORMAT_MOD_LINEAR) {
     cmd.flags       = DRM_MODE_FB_MODIFIERS;
     cmd.modifier[0] = modifier;
   }
@@ -502,14 +488,14 @@ puglKmsPresent(PuglView* const view, const uint32_t fbId)
   waitFlip(world);
 
   if (!impl->crtcSet) {
-    uint32_t            connectorId = impl->connectorId;
-    struct drm_mode_crtc crtc       = {0};
-    crtc.set_connectors_ptr         = (uint64_t)(uintptr_t)&connectorId;
-    crtc.count_connectors           = 1U;
-    crtc.crtc_id                    = impl->crtcId;
-    crtc.fb_id                      = fbId;
-    crtc.mode_valid                 = 1U;
-    crtc.mode                       = impl->mode;
+    uint32_t             connectorId = impl->connectorId;
+    struct drm_mode_crtc crtc        = {0};
+    crtc.set_connectors_ptr          = (uint64_t)(uintptr_t)&connectorId;
+    crtc.count_connectors            = 1U;
+    crtc.crtc_id                     = impl->crtcId;
+    crtc.fb_id                       = fbId;
+    crtc.mode_valid                  = 1U;
+    crtc.mode                        = impl->mode;
     if (puglKmsIoctl(impl->drm.fd, DRM_IOCTL_MODE_SETCRTC, &crtc)) {
       return PUGL_FAILURE; // Probably not the DRM master
     }
@@ -566,20 +552,19 @@ openTouch(const char* const path, const unsigned index)
     return NULL;
   }
 
-  unsigned long props[(INPUT_PROP_CNT + 63) / 64]  = {0};
-  unsigned long absBits[(ABS_CNT + 63) / 64]       = {0};
-  struct input_absinfo xInfo                       = {0};
-  struct input_absinfo yInfo                       = {0};
+  unsigned long        props[(INPUT_PROP_CNT + 63) / 64] = {0};
+  unsigned long        absBits[(ABS_CNT + 63) / 64]      = {0};
+  struct input_absinfo xInfo                             = {0};
+  struct input_absinfo yInfo                             = {0};
 
-  if (ioctl(fd, EVIOCGPROP(sizeof(props)), props) < 0 ||
-      ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits) < 0 ||
-      !testBit(props, INPUT_PROP_DIRECT) ||
-      !testBit(absBits, ABS_MT_SLOT) ||
+  if (puglKmsIoctl(fd, EVIOCGPROP(sizeof(props)), props) < 0 ||
+      puglKmsIoctl(fd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits) < 0 ||
+      !testBit(props, INPUT_PROP_DIRECT) || !testBit(absBits, ABS_MT_SLOT) ||
       !testBit(absBits, ABS_MT_TRACKING_ID) ||
       !testBit(absBits, ABS_MT_POSITION_X) ||
       !testBit(absBits, ABS_MT_POSITION_Y) ||
-      ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &xInfo) < 0 ||
-      ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &yInfo) < 0 ||
+      puglKmsIoctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &xInfo) < 0 ||
+      puglKmsIoctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &yInfo) < 0 ||
       xInfo.maximum <= xInfo.minimum || yInfo.maximum <= yInfo.minimum) {
     close(fd);
     return NULL;
@@ -587,7 +572,7 @@ openTouch(const char* const path, const unsigned index)
 
   // Use the same clock as puglGetTime() for event times
   int clockId = CLOCK_MONOTONIC;
-  ioctl(fd, EVIOCSCLOCKID, &clockId);
+  puglKmsIoctl(fd, EVIOCSCLOCKID, &clockId);
 
   PuglKmsTouch* const touch = (PuglKmsTouch*)calloc(1, sizeof(PuglKmsTouch));
   if (!touch) {
@@ -619,12 +604,41 @@ openTouch(const char* const path, const unsigned index)
   return touch;
 }
 
+/**
+   Return true if sysfs shows that an input device is not a direct device.
+
+   This avoids opening devices that are not touch screens, which may belong to
+   another program.  If sysfs can't tell, the device is opened and checked.
+*/
+static bool
+isIndirectInput(const unsigned index)
+{
+  char path[64] = {0};
+  snprintf(
+    path, sizeof(path), "/sys/class/input/event%u/device/properties", index);
+
+  FILE* const file = fopen(path, "re");
+  if (!file) {
+    return false;
+  }
+
+  unsigned long props = 0U;
+  const int     n     = fscanf(file, "%lx", &props);
+  fclose(file);
+
+  return n == 1 && !(props & (1UL << INPUT_PROP_DIRECT));
+}
+
 static void
 openInputs(PuglWorld* const world)
 {
   PuglWorldInternals* const impl = world->impl;
 
   for (unsigned i = 0U; i < PUGL_KMS_MAX_DEVICES; ++i) {
+    if (isIndirectInput(i)) {
+      continue;
+    }
+
     char path[32] = {0};
     snprintf(path, sizeof(path), "/dev/input/event%u", i);
 
@@ -674,22 +688,21 @@ contactPosition(const PuglWorld* const    world,
 }
 
 static void
-dispatchLegacy(PuglView* const     view,
-               const PuglEventType type,
-               const double        time,
-               const double        x,
-               const double        y)
+dispatchEmulatedMouse(PuglView* const     view,
+                      const PuglEventType type,
+                      const double        time,
+                      const double        x,
+                      const double        y)
 {
   PuglEvent event = {{PUGL_NOTHING, 0U}};
 
   if (type == PUGL_BUTTON_PRESS || type == PUGL_BUTTON_RELEASE) {
-    event.button =
-      (PuglButtonEvent){type, 0U, time, x, y, x, y, 0U, 0U};
+    event.button = (PuglButtonEvent){type, 0U, time, x, y, x, y, 0U, 0U};
   } else if (type == PUGL_MOTION) {
     event.motion = (PuglMotionEvent){PUGL_MOTION, 0U, time, x, y, x, y, 0U};
   } else {
-    event.crossing = (PuglCrossingEvent){
-      type, 0U, time, x, y, x, y, 0U, PUGL_CROSSING_NORMAL};
+    event.crossing =
+      (PuglCrossingEvent){type, 0U, time, x, y, x, y, 0U, PUGL_CROSSING_NORMAL};
   }
 
   puglDispatchEvent(view, &event);
@@ -749,13 +762,13 @@ dispatchContact(PuglWorld* const    world,
 
   if (primary && view == impl->activeView) {
     if (type == PUGL_POINTER_DOWN) {
-      dispatchLegacy(view, PUGL_POINTER_IN, time, x, y);
-      dispatchLegacy(view, PUGL_BUTTON_PRESS, time, x, y);
+      dispatchEmulatedMouse(view, PUGL_POINTER_IN, time, x, y);
+      dispatchEmulatedMouse(view, PUGL_BUTTON_PRESS, time, x, y);
     } else if (type == PUGL_POINTER_MOVE) {
-      dispatchLegacy(view, PUGL_MOTION, time, x, y);
+      dispatchEmulatedMouse(view, PUGL_MOTION, time, x, y);
     } else {
-      dispatchLegacy(view, PUGL_BUTTON_RELEASE, time, x, y);
-      dispatchLegacy(view, PUGL_POINTER_OUT, time, x, y);
+      dispatchEmulatedMouse(view, PUGL_BUTTON_RELEASE, time, x, y);
+      dispatchEmulatedMouse(view, PUGL_POINTER_OUT, time, x, y);
     }
   }
 }
@@ -781,12 +794,42 @@ cancelContacts(PuglWorld* const world, PuglKmsTouch* const touch)
   }
 }
 
+/// Return the index of a slot, or PUGL_KMS_MAX_SLOTS to ignore it
+static unsigned
+slotIndex(const int value)
+{
+  return (value < 0 || (unsigned)value >= PUGL_KMS_MAX_SLOTS)
+           ? PUGL_KMS_MAX_SLOTS
+           : (unsigned)value;
+}
+
+/// Set one multitouch axis of a slot
+static void
+setSlotValue(PuglKmsSlot* const slot, const unsigned code, const int value)
+{
+  switch (code) {
+  case ABS_MT_TRACKING_ID:
+    slot->trackingId = value;
+    break;
+  case ABS_MT_POSITION_X:
+    slot->x     = value;
+    slot->moved = true;
+    break;
+  case ABS_MT_POSITION_Y:
+    slot->y     = value;
+    slot->moved = true;
+    break;
+  default:
+    break;
+  }
+}
+
 /// Load the state of all slots and the current slot from the device
 static void
 loadTouchState(PuglKmsTouch* const touch)
 {
   struct input_absinfo slotInfo = {0, 0, 0, 0, 0, 0};
-  if (ioctl(touch->source.fd, EVIOCGABS(ABS_MT_SLOT), &slotInfo) < 0) {
+  if (puglKmsIoctl(touch->source.fd, EVIOCGABS(ABS_MT_SLOT), &slotInfo) < 0) {
     return;
   }
 
@@ -795,10 +838,7 @@ loadTouchState(PuglKmsTouch* const touch)
                       ? PUGL_KMS_MAX_SLOTS
                       : (unsigned)slotInfo.maximum + 1U;
 
-  touch->slot = (slotInfo.value < 0 ||
-                 (unsigned)slotInfo.value >= PUGL_KMS_MAX_SLOTS)
-                  ? PUGL_KMS_MAX_SLOTS
-                  : (unsigned)slotInfo.value;
+  touch->slot = slotIndex(slotInfo.value);
 
   struct {
     uint32_t code;
@@ -817,22 +857,14 @@ loadTouchState(PuglKmsTouch* const touch)
 
     const size_t size =
       sizeof(request.code) + (touch->numSlots * sizeof(request.values[0]));
-    if (ioctl(touch->source.fd, EVIOCGMTSLOTS(size), &request) < 0) {
+    if (puglKmsIoctl(touch->source.fd, EVIOCGMTSLOTS(size), &request) < 0) {
       continue;
     }
 
     for (unsigned s = 0U; s < PUGL_KMS_MAX_SLOTS; ++s) {
       PuglKmsSlot* const slot  = &touch->slots[s];
       const int          value = s < touch->numSlots ? request.values[s] : -1;
-      if (codes[c] == ABS_MT_TRACKING_ID) {
-        slot->trackingId = value;
-      } else if (codes[c] == ABS_MT_POSITION_X) {
-        slot->x     = value;
-        slot->moved = true;
-      } else {
-        slot->y     = value;
-        slot->moved = true;
-      }
+      setSlotValue(slot, codes[c], value);
     }
   }
 }
@@ -909,34 +941,15 @@ handleTouch(PuglWorld* const world, PuglKmsTouch* const touch)
       }
 
       if (ev->type == EV_ABS && ev->code == ABS_MT_SLOT) {
-        // Slots beyond what pugl tracks are ignored
-        touch->slot = (ev->value < 0 ||
-                       (unsigned)ev->value >= PUGL_KMS_MAX_SLOTS)
-                        ? PUGL_KMS_MAX_SLOTS
-                        : (unsigned)ev->value;
+        touch->slot = slotIndex(ev->value);
       } else if (ev->type == EV_ABS && touch->slot < PUGL_KMS_MAX_SLOTS) {
-        PuglKmsSlot* const slot = &touch->slots[touch->slot];
-        switch (ev->code) {
-        case ABS_MT_TRACKING_ID:
-          slot->trackingId = ev->value;
-          break;
-        case ABS_MT_POSITION_X:
-          slot->x     = ev->value;
-          slot->moved = true;
-          break;
-        case ABS_MT_POSITION_Y:
-          slot->y     = ev->value;
-          slot->moved = true;
-          break;
-        default:
-          break;
-        }
+        setSlotValue(&touch->slots[touch->slot], ev->code, ev->value);
       } else if (ev->type == EV_SYN) {
         if (ev->code == SYN_DROPPED) {
           touch->dropped = true;
         } else if (ev->code == SYN_REPORT) {
-          const double time = (double)ev->input_event_sec +
-                              ((double)ev->input_event_usec / 1e6);
+          const double time =
+            (double)ev->input_event_sec + ((double)ev->input_event_usec / 1e6);
           touchFrame(world, touch, time);
         }
       }
@@ -953,11 +966,10 @@ puglAllocWorldInternals(void)
 }
 
 PuglStatus
-puglInitWorldInternals(PuglWorld* const world, const PuglWorldFlags flags)
+puglInitWorldInternals(PuglWorld* const     world,
+                       const PuglWorldFlags PUGL_UNUSED(flags))
 {
-  (void)flags;
-
-  PuglWorldInternals* const impl = world->impl;
+  PuglWorldInternals* const impl   = world->impl;
   const char* const         device = getenv("PUGL_KMS_DEVICE");
   PuglStatus                st     = PUGL_SUCCESS;
 
@@ -985,7 +997,7 @@ puglInitWorldInternals(PuglWorld* const world, const PuglWorldFlags flags)
 
   // Open the display and become its master (fails if another program has it)
   if ((st = openDisplay(impl, device)) ||
-      ioctl(impl->drm.fd, DRM_IOCTL_SET_MASTER, 0) < 0 ||
+      puglKmsIoctl(impl->drm.fd, DRM_IOCTL_SET_MASTER, NULL) < 0 ||
       (st = addSource(world, &impl->drm))) {
     puglFreeWorldInternals(world);
     return st ? st : PUGL_BACKEND_FAILED;
@@ -1012,11 +1024,9 @@ puglGetNativeWorld(PuglWorld* const world)
 
 double
 puglGetWorldScaleFactor(const PuglWorld* const world,
-                        const PuglNativeView   parent,
-                        const PuglPoint        position)
+                        const PuglNativeView   PUGL_UNUSED(parent),
+                        const PuglPoint        PUGL_UNUSED(position))
 {
-  (void)parent;
-  (void)position;
   return world->impl->scaleFactor;
 }
 
@@ -1045,7 +1055,7 @@ puglFreeWorldInternals(PuglWorld* const world)
   }
 
   if (impl->drm.fd >= 0) {
-    ioctl(impl->drm.fd, DRM_IOCTL_DROP_MASTER, 0);
+    puglKmsIoctl(impl->drm.fd, DRM_IOCTL_DROP_MASTER, NULL);
     close(impl->drm.fd);
   }
 
@@ -1066,10 +1076,8 @@ puglFreeWorldInternals(PuglWorld* const world)
 }
 
 PuglNanoseconds
-puglGetNanoseconds(const PuglWorld* const world)
+puglGetNanoseconds(const PuglWorld* const PUGL_UNUSED(world))
 {
-  (void)world;
-
   struct timespec ts = {0, 0};
   return clock_gettime(CLOCK_MONOTONIC, &ts)
            ? 0
@@ -1087,9 +1095,8 @@ puglGetTime(const PuglWorld* const world)
 // Views
 
 PuglInternals*
-puglInitViewInternals(PuglWorld* const world)
+puglInitViewInternals(PuglWorld* const PUGL_UNUSED(world))
 {
-  (void)world;
   return (PuglInternals*)calloc(1, sizeof(PuglInternals));
 }
 
@@ -1333,10 +1340,8 @@ puglUnrealize(PuglView* const view)
 }
 
 PuglStatus
-puglShow(PuglView* const view, const PuglShowCommand command)
+puglShow(PuglView* const view, const PuglShowCommand PUGL_UNUSED(command))
 {
-  (void)command;
-
   PuglStatus st = view->impl->realized ? PUGL_SUCCESS : puglRealize(view);
   if (st) {
     return st;
@@ -1413,18 +1418,16 @@ puglFreeViewInternals(PuglView* const view)
 }
 
 PuglStatus
-puglSetViewStyle(PuglView* const view, const PuglViewStyleFlags flags)
+puglSetViewStyle(PuglView* const          PUGL_UNUSED(view),
+                 const PuglViewStyleFlags PUGL_UNUSED(flags))
 {
-  (void)view;
-  (void)flags;
   return PUGL_SUCCESS; // Views are always full screen
 }
 
 PuglStatus
-puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
+puglApplySizeHint(PuglView* const    PUGL_UNUSED(view),
+                  const PuglSizeHint PUGL_UNUSED(hint))
 {
-  (void)view;
-  (void)hint;
   return PUGL_SUCCESS;
 }
 
@@ -1449,11 +1452,10 @@ puglGetAncestorCenter(const PuglView* const view)
 }
 
 PuglStatus
-puglSetWindowPosition(PuglView* const view, const int x, const int y)
+puglSetWindowPosition(PuglView* const PUGL_UNUSED(view),
+                      const int       PUGL_UNUSED(x),
+                      const int       PUGL_UNUSED(y))
 {
-  (void)view;
-  (void)x;
-  (void)y;
   return PUGL_SUCCESS; // Views are always at the origin
 }
 
@@ -1499,13 +1501,10 @@ puglGetNativeView(const PuglView* const view)
 }
 
 PuglStatus
-puglApplyViewString(PuglView* const      view,
-                    const PuglStringHint key,
-                    const char* const    value)
+puglApplyViewString(PuglView* const      PUGL_UNUSED(view),
+                    const PuglStringHint PUGL_UNUSED(key),
+                    const char* const    PUGL_UNUSED(value))
 {
-  (void)view;
-  (void)key;
-  (void)value;
   return PUGL_SUCCESS;
 }
 
@@ -1537,30 +1536,26 @@ puglHasFocus(const PuglView* const view)
 }
 
 PuglStatus
-puglStartTextInput(PuglView* const view)
+puglStartTextInput(PuglView* const PUGL_UNUSED(view))
 {
-  (void)view;
   return PUGL_UNSUPPORTED;
 }
 
 PuglStatus
-puglStopTextInput(PuglView* const view)
+puglStopTextInput(PuglView* const PUGL_UNUSED(view))
 {
-  (void)view;
   return PUGL_UNSUPPORTED;
 }
 
 bool
-puglIsTextInputActive(const PuglView* const view)
+puglIsTextInputActive(const PuglView* const PUGL_UNUSED(view))
 {
-  (void)view;
   return false;
 }
 
 PuglStatus
-puglSetCursor(PuglView* const view, const PuglCursor cursor)
+puglSetCursor(PuglView* const PUGL_UNUSED(view), const PuglCursor cursor)
 {
-  (void)view;
   return ((unsigned)cursor > (unsigned)PUGL_CURSOR_ALL_SCROLL)
            ? PUGL_BAD_PARAMETER
            : PUGL_UNSUPPORTED; // There is no pointer to show
@@ -1633,9 +1628,8 @@ puglStartTimer(PuglView* const view, const uintptr_t id, const double timeout)
   }
 
   const struct itimerspec spec = {{sec, nsec}, {sec, nsec}};
-  return timerfd_settime(timer->source.fd, 0, &spec, NULL)
-           ? PUGL_UNKNOWN_ERROR
-           : PUGL_SUCCESS;
+  return timerfd_settime(timer->source.fd, 0, &spec, NULL) ? PUGL_UNKNOWN_ERROR
+                                                           : PUGL_SUCCESS;
 }
 
 PuglStatus
@@ -1703,15 +1697,16 @@ static void
 addDamage(PuglView* const view, const PuglKmsRect rect)
 {
   const PuglArea    size    = puglKmsViewSize(view);
-  const PuglKmsRect clipped = {rect.x0 < 0 ? 0 : rect.x0,
-                               rect.y0 < 0 ? 0 : rect.y0,
-                               rect.x1 > (int)size.width ? (int)size.width
-                                                         : rect.x1,
-                               rect.y1 > (int)size.height ? (int)size.height
-                                                          : rect.y1};
+  const PuglKmsRect clipped = {
+    rect.x0<0 ? 0 : rect.x0,
+            rect.y0<0 ? 0 : rect.y0, rect.x1>(int) size.width ? (int)size.width
+                                                              : rect.x1,
+            rect.y1>(int) size.height
+      ? (int)size.height
+      : rect.y1};
 
-  if (!rectIsEmpty(clipped)) {
-    view->impl->damage = rectUnion(view->impl->damage, clipped);
+  if (!puglKmsRectIsEmpty(clipped)) {
+    view->impl->damage = puglKmsRectUnion(view->impl->damage, clipped);
   }
 }
 
@@ -1802,7 +1797,8 @@ canExposeView(const PuglView* const view)
 
   return isVisible(view) && (impl->headless || !impl->flipView) &&
          view->stage == PUGL_VIEW_STAGE_CONFIGURED &&
-         (view->hints[PUGL_CONTINUOUS] || !rectIsEmpty(view->impl->damage));
+         (view->hints[PUGL_CONTINUOUS] ||
+          !puglKmsRectIsEmpty(view->impl->damage));
 }
 
 /// Return true if any view can be drawn now
@@ -1843,11 +1839,11 @@ exposeView(PuglView* const view)
   if (!(st = puglDispatchSimpleEvent(view, PUGL_BLANK))) {
     PuglEvent event = {{PUGL_NOTHING, 0U}};
     event.damage    = (PuglDamageEvent){PUGL_DAMAGE,
-                                     0U,
-                                     (PuglCoord)damage.x0,
-                                     (PuglCoord)damage.y0,
-                                     (PuglSpan)(damage.x1 - damage.x0),
-                                     (PuglSpan)(damage.y1 - damage.y0)};
+                                        0U,
+                                        (PuglCoord)damage.x0,
+                                        (PuglCoord)damage.y0,
+                                        (PuglSpan)(damage.x1 - damage.x0),
+                                        (PuglSpan)(damage.y1 - damage.y0)};
     puglDispatchEvent(view, &event);
 
     event.expose = (PuglExposeEvent){PUGL_EXPOSE,
@@ -2041,11 +2037,11 @@ puglPaste(PuglView* const view)
 
   PuglEvent event = {{PUGL_NOTHING, 0U}};
   event.offer     = (PuglDataOfferEvent){PUGL_DATA_OFFER,
-                                     0U,
-                                     puglGetTime(view->world),
-                                     0.0,
-                                     0.0,
-                                     PUGL_CLIPBOARD_GENERAL};
+                                         0U,
+                                         puglGetTime(view->world),
+                                         0.0,
+                                         0.0,
+                                         PUGL_CLIPBOARD_GENERAL};
 
   return queueEvent(view, &event);
 }
@@ -2054,18 +2050,12 @@ PuglStatus
 puglAcceptOffer(PuglView* const                 view,
                 const PuglDataOfferEvent* const offer,
                 const uint32_t                  typeIndex,
-                const PuglDataAction            action,
-                const int                       regionX,
-                const int                       regionY,
-                const unsigned                  regionWidth,
-                const unsigned                  regionHeight)
+                const PuglDataAction            PUGL_UNUSED(action),
+                const int                       PUGL_UNUSED(regionX),
+                const int                       PUGL_UNUSED(regionY),
+                const unsigned                  PUGL_UNUSED(regionWidth),
+                const unsigned                  PUGL_UNUSED(regionHeight))
 {
-  (void)action;
-  (void)regionX;
-  (void)regionY;
-  (void)regionWidth;
-  (void)regionHeight;
-
   if (offer->clipboard != PUGL_CLIPBOARD_GENERAL || typeIndex ||
       !view->world->impl->clipboardType) {
     return PUGL_FAILURE;
@@ -2075,37 +2065,30 @@ puglAcceptOffer(PuglView* const                 view,
 
   PuglEvent event = {{PUGL_NOTHING, 0U}};
   event.data      = (PuglDataEvent){PUGL_DATA,
-                               0U,
-                               offer->time,
-                               offer->x,
-                               offer->y,
-                               PUGL_CLIPBOARD_GENERAL,
-                               typeIndex};
+                                    0U,
+                                    offer->time,
+                                    offer->x,
+                                    offer->y,
+                                    PUGL_CLIPBOARD_GENERAL,
+                                    typeIndex};
 
   return queueEvent(view, &event);
 }
 
 PuglStatus
-puglRejectOffer(PuglView* const                 view,
-                const PuglDataOfferEvent* const offer,
-                const int                       regionX,
-                const int                       regionY,
-                const unsigned                  regionWidth,
-                const unsigned                  regionHeight)
+puglRejectOffer(PuglView* const                 PUGL_UNUSED(view),
+                const PuglDataOfferEvent* const PUGL_UNUSED(offer),
+                const int                       PUGL_UNUSED(regionX),
+                const int                       PUGL_UNUSED(regionY),
+                const unsigned                  PUGL_UNUSED(regionWidth),
+                const unsigned                  PUGL_UNUSED(regionHeight))
 {
-  (void)view;
-  (void)offer;
-  (void)regionX;
-  (void)regionY;
-  (void)regionWidth;
-  (void)regionHeight;
   return PUGL_SUCCESS;
 }
 
 PuglStatus
-puglRegisterDropType(PuglView* const view, const char* const type)
+puglRegisterDropType(PuglView* const   PUGL_UNUSED(view),
+                     const char* const PUGL_UNUSED(type))
 {
-  (void)view;
-  (void)type;
   return PUGL_SUCCESS; // There is no drag and drop
 }

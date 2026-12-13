@@ -204,8 +204,8 @@ chooseConfig(PuglView* const view, PuglKmsGlSurface* const surface)
                                        PUGL_SAMPLES};
 
   for (unsigned i = 0U; i < sizeof(hints) / sizeof(hints[0]); ++i) {
-    if (rotated && (hints[i] == PUGL_DEPTH_BITS ||
-                    hints[i] == PUGL_STENCIL_BITS)) {
+    if (rotated &&
+        (hints[i] == PUGL_DEPTH_BITS || hints[i] == PUGL_STENCIL_BITS)) {
       continue; // Provided by the FBO
     }
 
@@ -455,10 +455,8 @@ drawRotation(const PuglWorldInternals* const impl,
 }
 
 static void
-destroyFramebuffer(struct gbm_bo* const bo, void* const data)
+destroyFramebuffer(struct gbm_bo* const PUGL_UNUSED(bo), void* const data)
 {
-  (void)bo;
-
   PuglKmsGlFramebuffer* const fb = (PuglKmsGlFramebuffer*)data;
   puglKmsRemoveFramebuffer(fb->world, fb->fbId);
   free(fb);
@@ -511,17 +509,17 @@ puglKmsGlFlipDone(PuglView* const view)
 }
 
 PUGL_WARN_UNUSED_RESULT static PuglStatus
-puglKmsGlEnter(PuglView* const view, const bool expose)
+puglKmsGlEnter(PuglView* const view, const bool PUGL_UNUSED(expose))
 {
-  (void)expose;
-
   PuglKmsGlSurface* const surface = (PuglKmsGlSurface*)view->impl->surface;
   if (!surface || surface->context == EGL_NO_CONTEXT) {
     return PUGL_FAILURE;
   }
 
-  if (!eglMakeCurrent(
-        surface->display, surface->surface, surface->surface, surface->context)) {
+  if (!eglMakeCurrent(surface->display,
+                      surface->surface,
+                      surface->surface,
+                      surface->context)) {
     return PUGL_FAILURE;
   }
 
@@ -549,8 +547,9 @@ puglKmsGlLeave(PuglView* const view, const bool expose)
 
     eglSwapBuffers(surface->display, surface->surface);
 
-    struct gbm_bo* const bo = gbm_surface_lock_front_buffer(surface->gbmSurface);
-    const uint32_t       fbId = bo ? framebufferFor(view->world, bo) : 0U;
+    struct gbm_bo* const bo =
+      gbm_surface_lock_front_buffer(surface->gbmSurface);
+    const uint32_t fbId = bo ? framebufferFor(view->world, bo) : 0U;
     if (!bo || !fbId) {
       if (bo) {
         gbm_surface_release_buffer(surface->gbmSurface, bo);

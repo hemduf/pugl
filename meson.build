@@ -277,7 +277,7 @@ elif is_kms
   platform = 'kms'
   platform_sources = files('src/kms.c')
   gl_backend_deps += [opengl_dep]
-  platform_args = ['-D_GNU_SOURCE']
+  platform_args = ['-D_POSIX_C_SOURCE=200809L']
   core_deps = [m_dep]
   backend_extension = '.c'
   soversion = meson.project_version().split('.')[0]
@@ -583,6 +583,7 @@ if opengl_dep.found()
     pkg.generate(
       gl_backend,
       description: 'Pugl GUI library with OpenGL backend',
+      extra_cflags: is_kms ? ['-DPUGL_GLES_HEADERS'] : [],
       filebase: gl_pkg_name,
       name: 'Pugl OpenGL',
       subdirs: [versioned_name],

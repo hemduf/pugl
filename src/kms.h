@@ -81,8 +81,33 @@ typedef struct {
   int y1;
 } PuglKmsRect;
 
+static inline bool
+puglKmsRectIsEmpty(const PuglKmsRect rect)
+{
+  return rect.x1 <= rect.x0 || rect.y1 <= rect.y0;
+}
+
+/// Return the bounding rectangle of two rectangles (ignoring empty ones)
+static inline PuglKmsRect
+puglKmsRectUnion(const PuglKmsRect a, const PuglKmsRect b)
+{
+  if (puglKmsRectIsEmpty(a)) {
+    return b;
+  }
+
+  if (puglKmsRectIsEmpty(b)) {
+    return a;
+  }
+
+  const PuglKmsRect r = {a.x0 < b.x0 ? a.x0 : b.x0,
+                         a.y0 < b.y0 ? a.y0 : b.y0,
+                         a.x1 > b.x1 ? a.x1 : b.x1,
+                         a.y1 > b.y1 ? a.y1 : b.y1};
+  return r;
+}
+
 struct PuglWorldInternalsImpl {
-  PuglKmsWorld native;
+  PuglKmsWorld  native;
   PuglKmsSource wake;
   PuglKmsSource drm;
 
@@ -131,9 +156,9 @@ struct PuglWorldInternalsImpl {
 typedef void (*PuglKmsFlipFunc)(PuglView* view);
 
 struct PuglInternalsImpl {
-  void*           surface;  ///< Graphics backend data
-  PuglKmsFlipFunc flipDone; ///< Graphics backend flip callback
-  PuglKmsRect     damage;   ///< Region to expose at the next update
+  void*           surface;    ///< Graphics backend data
+  PuglKmsFlipFunc flipDone;   ///< Graphics backend flip callback
+  PuglKmsRect     damage;     ///< Region to expose at the next update
   uint64_t        showSerial; ///< When the view was last shown (stacking)
   bool            realized;
   bool            mapped;

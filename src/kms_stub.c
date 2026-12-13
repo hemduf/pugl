@@ -47,30 +47,6 @@ typedef struct {
   int               pending; ///< Buffer waiting for a page flip, or -1
 } PuglKmsStubSurface;
 
-static bool
-rectIsEmpty(const PuglKmsRect rect)
-{
-  return rect.x1 <= rect.x0 || rect.y1 <= rect.y0;
-}
-
-static PuglKmsRect
-rectUnion(const PuglKmsRect a, const PuglKmsRect b)
-{
-  if (rectIsEmpty(a)) {
-    return b;
-  }
-
-  if (rectIsEmpty(b)) {
-    return a;
-  }
-
-  const PuglKmsRect r = {a.x0 < b.x0 ? a.x0 : b.x0,
-                         a.y0 < b.y0 ? a.y0 : b.y0,
-                         a.x1 > b.x1 ? a.x1 : b.x1,
-                         a.y1 > b.y1 ? a.y1 : b.y1};
-  return r;
-}
-
 static void
 destroyBuffer(const PuglWorld* const world, PuglKmsDumbBuffer* const buffer)
 {
@@ -142,7 +118,7 @@ createBuffer(const PuglWorld* const world, PuglKmsDumbBuffer* const buffer)
 static PuglStatus
 resizeImage(PuglView* const view, PuglKmsStubSurface* const surface)
 {
-  const PuglArea size = puglKmsViewSize(view);
+  const PuglArea size  = puglKmsViewSize(view);
   PuglKmsImage*  image = &surface->image;
   if (image->pixels && image->width == size.width &&
       image->height == size.height) {
@@ -189,9 +165,9 @@ puglKmsStubCreate(PuglView* const view)
     return PUGL_NO_MEMORY;
   }
 
-  surface->front      = -1;
-  surface->pending    = -1;
-  view->impl->surface = surface;
+  surface->front       = -1;
+  surface->pending     = -1;
+  view->impl->surface  = surface;
   view->impl->flipDone = puglKmsStubFlipDone;
 
   PuglStatus st = resizeImage(view, surface);
@@ -249,7 +225,7 @@ puglKmsStubExpose(PuglView* const view, const PuglDamageEvent* const damage)
                                        damage->x + (int)damage->width,
                                        damage->y + (int)damage->height};
 
-  surface->drawn = rectUnion(surface->drawn, rect);
+  surface->drawn = puglKmsRectUnion(surface->drawn, rect);
   return PUGL_SUCCESS;
 }
 
@@ -287,8 +263,8 @@ copyRotated(const PuglWorldInternals* const impl,
     switch (impl->rotation) {
     case 90:
       for (int px = n.x0; px < n.x1; ++px) {
-        dst[px] = image->pixels[((size_t)(nw - 1 - px) * image->stride) +
-                                (size_t)py];
+        dst[px] =
+          image->pixels[((size_t)(nw - 1 - px) * image->stride) + (size_t)py];
       }
       break;
     case 180:
@@ -299,8 +275,8 @@ copyRotated(const PuglWorldInternals* const impl,
       break;
     case 270:
       for (int px = n.x0; px < n.x1; ++px) {
-        dst[px] = image->pixels[((size_t)px * image->stride) +
-                                (size_t)(nh - 1 - py)];
+        dst[px] =
+          image->pixels[((size_t)px * image->stride) + (size_t)(nh - 1 - py)];
       }
       break;
     default:
@@ -328,18 +304,18 @@ puglKmsStubLeave(PuglView* const view, const bool expose)
   // Every buffer now lags behind by what was just drawn
   for (unsigned b = 0U; b < PUGL_KMS_NUM_BUFFERS; ++b) {
     surface->buffers[b].stale =
-      rectUnion(surface->buffers[b].stale, surface->drawn);
+      puglKmsRectUnion(surface->buffers[b].stale, surface->drawn);
   }
 
   // Draw into the buffer that is not on screen
   const int                back   = (surface->front == 0) ? 1 : 0;
   PuglKmsDumbBuffer* const buffer = &surface->buffers[back];
-  if (!rectIsEmpty(buffer->stale)) {
+  if (!puglKmsRectIsEmpty(buffer->stale)) {
     copyRotated(impl, &surface->image, buffer, buffer->stale);
     buffer->stale.x0 = buffer->stale.x1 = 0;
   }
 
-  surface->pending = back;
+  surface->pending    = back;
   const PuglStatus st = puglKmsPresent(view, buffer->fbId);
   if (st) {
     surface->pending = -1;
@@ -349,9 +325,8 @@ puglKmsStubLeave(PuglView* const view, const bool expose)
 }
 
 static void*
-puglKmsStubGetContext(PuglView* const view)
+puglKmsStubGetContext(PuglView* const PUGL_UNUSED(view))
 {
-  (void)view;
   return NULL;
 }
 
