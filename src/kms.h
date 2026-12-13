@@ -19,13 +19,30 @@
 /// Maximum number of simultaneous contacts tracked per touch device
 #define PUGL_KMS_MAX_SLOTS 16U
 
+/// Maximum number of planes considered for the cursor
+#define PUGL_KMS_MAX_CURSOR_PLANES 8U
+
+struct xkb_compose_state;
+struct xkb_compose_table;
+struct xkb_context;
+struct xkb_keymap;
+struct xkb_state;
+
 /// Kind of file descriptor watched by the world's epoll instance
 typedef enum {
-  PUGL_KMS_SOURCE_WAKE,  ///< Eventfd signalled when work is queued
-  PUGL_KMS_SOURCE_DRM,   ///< DRM device (page flip events)
-  PUGL_KMS_SOURCE_TOUCH, ///< Multitouch evdev device
-  PUGL_KMS_SOURCE_TIMER, ///< Timerfd of a view timer
+  PUGL_KMS_SOURCE_WAKE,    ///< Eventfd signalled when work is queued
+  PUGL_KMS_SOURCE_DRM,     ///< DRM device (page flip events)
+  PUGL_KMS_SOURCE_INPUT,   ///< Evdev input device
+  PUGL_KMS_SOURCE_HOTPLUG, ///< Inotify watch of the input device directory
+  PUGL_KMS_SOURCE_TIMER,   ///< Timerfd of a view timer
 } PuglKmsSourceType;
+
+/// What an input device is used as (one device may be several)
+typedef enum {
+  PUGL_KMS_INPUT_TOUCH    = 1U << 0U, ///< Multitouch screen
+  PUGL_KMS_INPUT_KEYBOARD = 1U << 1U, ///< Keyboard with letter keys
+  PUGL_KMS_INPUT_MOUSE    = 1U << 2U, ///< Relative pointer with buttons
+} PuglKmsInputKind;
 
 /// Header of everything registered with epoll
 typedef struct {
@@ -43,19 +60,119 @@ typedef struct {
   bool moved;      ///< Position changed since the previous frame
 } PuglKmsSlot;
 
-/// A multitouch input device
+/// An evdev input device
 typedef struct {
   PuglKmsSource source;
-  unsigned      index;
-  int           minX;
-  int           maxX;
-  int           minY;
-  int           maxY;
-  unsigned      slot;     ///< Current slot, PUGL_KMS_MAX_SLOTS to ignore
-  unsigned      numSlots; ///< Number of slots the device has
-  bool          dropped;
-  PuglKmsSlot   slots[PUGL_KMS_MAX_SLOTS];
-} PuglKmsTouch;
+  unsigned      number;  ///< Device node number (N in /dev/input/eventN)
+  unsigned      kinds;   ///< Bitwise OR of PuglKmsInputKind flags
+  bool          dropped; ///< Events were lost, discarding up to the next frame
+
+  // Touch screen
+  int         minX;
+  int         maxX;
+  int         minY;
+  int         maxY;
+  unsigned    slot;     ///< Current slot, PUGL_KMS_MAX_SLOTS to ignore
+  unsigned    numSlots; ///< Number of slots the device has
+  PuglKmsSlot slots[PUGL_KMS_MAX_SLOTS];
+
+  // Mouse motion accumulated until the end of the frame
+  int dx;
+  int dy;
+  int wheelX;
+  int wheelY;
+} PuglKmsInput;
+
+/// Keyboard state shared by all keyboards (like a seat)
+typedef struct {
+  struct xkb_context*       context;
+  struct xkb_keymap*        keymap;
+  struct xkb_state*         state;     ///< Full state, for text
+  struct xkb_state*         baseState; ///< Without Shift/Lock/Control, for keys
+  struct xkb_compose_table* composeTable;
+  struct xkb_compose_state* compose;
+  uint32_t                  shift; ///< Modifier indices
+  uint32_t                  lock;
+  uint32_t                  control;
+  uint32_t                  alt;
+  uint32_t                  num;
+  uint32_t                  super;
+  unsigned                  leds;   ///< Bitwise OR of (1 << LED_*) shown
+  bool                      failed; ///< No keymap could be loaded
+} PuglKmsKeyboard;
+
+/// Properties of a plane that are set in atomic commits
+typedef enum {
+  PUGL_KMS_PROP_FB_ID,
+  PUGL_KMS_PROP_CRTC_ID,
+  PUGL_KMS_PROP_SRC_X,
+  PUGL_KMS_PROP_SRC_Y,
+  PUGL_KMS_PROP_SRC_W,
+  PUGL_KMS_PROP_SRC_H,
+  PUGL_KMS_PROP_CRTC_X,
+  PUGL_KMS_PROP_CRTC_Y,
+  PUGL_KMS_PROP_CRTC_W,
+  PUGL_KMS_PROP_CRTC_H,
+} PuglKmsPlaneProp;
+
+#define PUGL_KMS_NUM_PLANE_PROPS 10U
+
+/// Maximum number of objects in an atomic commit
+#define PUGL_KMS_MAX_ATOMIC_OBJECTS 4U
+
+/// Maximum number of property values in an atomic commit
+#define PUGL_KMS_MAX_ATOMIC_PROPS 32U
+
+/// An atomic commit being built
+typedef struct {
+  uint32_t objects[PUGL_KMS_MAX_ATOMIC_OBJECTS];
+  uint32_t counts[PUGL_KMS_MAX_ATOMIC_OBJECTS];
+  uint32_t props[PUGL_KMS_MAX_ATOMIC_PROPS];
+  uint64_t values[PUGL_KMS_MAX_ATOMIC_PROPS];
+  uint32_t numObjects;
+  uint32_t numProps;
+} PuglKmsAtomic;
+
+/// A plane and the IDs of its properties
+typedef struct {
+  uint32_t id;
+  uint32_t props[PUGL_KMS_NUM_PLANE_PROPS];
+} PuglKmsPlane;
+
+/// A cursor image buffer
+typedef struct {
+  uint32_t  handle; ///< Dumb buffer handle
+  uint32_t  fbId;
+  uint32_t* pixels; ///< Mapped pixels
+  size_t    size;   ///< Size of the mapping in bytes
+  uint32_t  pitch;  ///< Distance between rows in bytes
+  int       hotX;   ///< Hot spot of the image (native orientation)
+  int       hotY;   ///< Hot spot of the image (native orientation)
+} PuglKmsCursorBuffer;
+
+/**
+   The mouse cursor, shown on a plane above the views.
+
+   The cursor is updated with atomic commits, which are combined with the page
+   flips of views, so there is only ever one commit in flight.
+*/
+typedef struct {
+  PuglKmsPlane        primary; ///< Primary plane of the CRTC (for page flips)
+  PuglKmsPlane        planes[PUGL_KMS_MAX_CURSOR_PLANES]; ///< Candidates
+  size_t              numPlanes;
+  size_t              plane; ///< Index of the plane in use
+  PuglKmsCursorBuffer buffers[2];
+  unsigned            front;   ///< Index of the buffer with the current image
+  unsigned            size;    ///< Width and height of the image in pixels
+  PuglCursor          shape;   ///< Shape to show
+  PuglCursor          drawn;   ///< Shape drawn in the front buffer
+  bool                ready;   ///< Buffers created and plane tested
+  bool                failed;  ///< The cursor can't be shown
+  bool                visible; ///< The cursor should be shown
+  bool                shown;   ///< The plane shows the cursor
+  bool                showing; ///< The commit in progress shows the cursor
+  bool                dirty;   ///< Plane needs to be updated
+} PuglKmsCursor;
 
 /// A view timer, backed by a timerfd
 typedef struct {
@@ -106,6 +223,66 @@ puglKmsRectUnion(const PuglKmsRect a, const PuglKmsRect b)
   return r;
 }
 
+/// Map a point from a native area to a rotated logical one
+static inline void
+puglKmsRotatePoint(const unsigned rotation,
+                   const double   nativeWidth,
+                   const double   nativeHeight,
+                   const double   nx,
+                   const double   ny,
+                   double* const  lx,
+                   double* const  ly)
+{
+  switch (rotation) {
+  case 90:
+    *lx = ny;
+    *ly = nativeWidth - nx;
+    break;
+  case 180:
+    *lx = nativeWidth - nx;
+    *ly = nativeHeight - ny;
+    break;
+  case 270:
+    *lx = nativeHeight - ny;
+    *ly = nx;
+    break;
+  default:
+    *lx = nx;
+    *ly = ny;
+    break;
+  }
+}
+
+/// Map a point from a rotated logical area to a native one
+static inline void
+puglKmsUnrotatePoint(const unsigned rotation,
+                     const double   nativeWidth,
+                     const double   nativeHeight,
+                     const double   lx,
+                     const double   ly,
+                     double* const  nx,
+                     double* const  ny)
+{
+  switch (rotation) {
+  case 90:
+    *nx = nativeWidth - ly;
+    *ny = lx;
+    break;
+  case 180:
+    *nx = nativeWidth - lx;
+    *ny = nativeHeight - ly;
+    break;
+  case 270:
+    *nx = ly;
+    *ny = nativeHeight - lx;
+    break;
+  default:
+    *nx = lx;
+    *ny = ly;
+    break;
+  }
+}
+
 struct PuglWorldInternalsImpl {
   PuglKmsWorld  native;
   PuglKmsSource wake;
@@ -116,6 +293,7 @@ struct PuglWorldInternalsImpl {
   bool                     crtcSet;
   uint32_t                 connectorId;
   uint32_t                 crtcId;
+  uint32_t                 crtcIndex;
   struct drm_mode_modeinfo mode;
   unsigned                 nativeWidth;  ///< Width of the display in pixels
   unsigned                 nativeHeight; ///< Height of the display in pixels
@@ -123,11 +301,21 @@ struct PuglWorldInternalsImpl {
   unsigned                 width;        ///< Logical width (rotated)
   unsigned                 height;       ///< Logical height (rotated)
   unsigned                 refreshRate;
+  unsigned                 mmWidth; ///< Physical width of the display
   double                   scaleFactor;
+  bool                     atomic;        ///< Atomic modesetting is enabled
+  bool                     commitPending; ///< Waiting for a flip event
 
   // Input
-  PuglKmsTouch** touches;
-  size_t         numTouches;
+  PuglKmsSource   hotplug;
+  PuglKmsInput**  inputs;
+  size_t          numInputs;
+  size_t          numMice;
+  PuglKmsKeyboard keyboard;
+  PuglKmsCursor   cursor;
+  PuglView*       pointerView; ///< View the mouse pointer is in
+  double          pointerX;    ///< Logical position of the mouse pointer
+  double          pointerY;    ///< Logical position of the mouse pointer
 
   // Timers
   PuglKmsTimer** timers;
@@ -167,6 +355,7 @@ struct PuglInternalsImpl {
   bool            hasFocus;
   bool            offering;  ///< Dispatching a local clipboard data offer
   uint32_t        offerType; ///< Type index accepted from the offer
+  PuglCursor      cursor;    ///< Cursor shown over the view
 };
 
 // Semi-public platform API used by graphics backends
@@ -213,8 +402,81 @@ puglKmsAddFramebuffer(const PuglWorld* world,
 PUGL_API void
 puglKmsRemoveFramebuffer(const PuglWorld* world, uint32_t fbId);
 
+/// Map a point of the logical view to the native display
+PUGL_API void
+puglKmsLogicalToNative(const PuglWorld* world,
+                       double           lx,
+                       double           ly,
+                       double*          nx,
+                       double*          ny);
+
 /// Wrapper for ioctl() that retries when interrupted
 PUGL_API int
 puglKmsIoctl(int fd, unsigned long request, void* arg);
+
+// Platform internals shared between the platform's source files
+
+/// Return true if the bit `bit` is set in a bit array from evdev or DRM
+bool
+puglKmsTestBit(const unsigned long* bits, unsigned bit);
+
+/// Open the input devices, and watch for new ones
+void
+puglKmsOpenInputs(PuglWorld* world);
+
+/// Close all input devices and free the keyboard state
+void
+puglKmsCloseInputs(PuglWorld* world);
+
+/// Handle readable input device or hot-plug watch
+void
+puglKmsHandleInput(PuglWorld* world, PuglKmsSource* source);
+
+/// Cancel touches and release the pointer when the active view changes
+void
+puglKmsLeaveView(PuglWorld* world, PuglView* view);
+
+/// Find the planes to show the cursor on (does nothing if unsupported)
+void
+puglKmsInitCursor(PuglWorld* world);
+
+/// Take the cursor off the display now (before the CRTC is turned off)
+void
+puglKmsDetachCursor(PuglWorld* world);
+
+/// Hide the cursor and free its buffers
+void
+puglKmsFreeCursor(PuglWorld* world);
+
+/// Set the cursor shape and visibility to show next, at the pointer position
+void
+puglKmsUpdateCursor(PuglWorld* world, PuglCursor shape, bool visible);
+
+/// Add the properties of a changed cursor to an atomic commit
+void
+puglKmsAddCursorProps(PuglWorld* world, PuglKmsAtomic* request);
+
+/// Add a property value to an atomic commit (objects must be added in order)
+void
+puglKmsAtomicAdd(PuglKmsAtomic* request,
+                 uint32_t       object,
+                 uint32_t       prop,
+                 uint64_t       value);
+
+/// Send an atomic commit, with a flip event if it isn't a test
+int
+puglKmsAtomicCommit(int fd, const PuglKmsAtomic* request, uint32_t flags);
+
+/// Record whether a commit with cursor properties succeeded
+void
+puglKmsCursorCommitted(PuglWorld* world, bool success);
+
+/// Stop showing the cursor after a failed commit, and remove it in `request`
+void
+puglKmsAbandonCursor(PuglWorld* world, PuglKmsAtomic* request);
+
+/// Commit a changed cursor now if nothing is in flight
+void
+puglKmsFlushCursor(PuglWorld* world);
 
 #endif // PUGL_SRC_KMS_H

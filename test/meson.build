@@ -112,6 +112,22 @@ if platform == 'x11'
   )
 endif
 
+# KMS keyboard and mouse input from virtual devices (skipped without uinput)
+if platform == 'kms'
+  test(
+    'kms_input',
+    executable(
+      'test_kms_input',
+      'test_kms_input.c',
+      c_args: test_c_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    is_parallel: false,
+    suite: 'unit',
+  )
+endif
+
 # MacOS native drag-and-drop destination regression
 if platform == 'mac'
   test(
