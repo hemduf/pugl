@@ -33,6 +33,10 @@ cc = meson.get_compiler('c')
 # external property because host_machine.system() is still "darwin".
 pugl_platform_override = meson.get_external_property('pugl_platform', '')
 is_ios = pugl_platform_override == 'ios'
+
+# The Linux KMS platform (DRM/KMS and evdev, without a window system) is
+# chosen with the same property, since it runs on an ordinary Linux host.
+is_kms = pugl_platform_override == 'kms'
 if host_machine.system() == 'darwin' or is_ios
   add_languages(['objc'], native: false)
   objcc = meson.get_compiler('objc')
@@ -170,6 +174,30 @@ elif is_ios
       required: true,
     )
   endif
+elif is_kms
+  # OpenGL ES (or desktop OpenGL through EGL) on GBM buffers
+  opengl_dep = dependency('', required: false)
+  if not get_option('opengl').disabled()
+    kms_gl_deps = []
+    foreach lib : [['egl', 'EGL'], ['glesv2', 'GLESv2'], ['gbm', 'gbm']]
+      kms_gl_dep = dependency(lib[0], include_type: 'system', required: false)
+      if not kms_gl_dep.found()
+        kms_gl_dep = cc.find_library(lib[1], required: get_option('opengl'))
+      endif
+      kms_gl_deps += [kms_gl_dep]
+    endforeach
+
+    if (
+      kms_gl_deps[0].found()
+      and kms_gl_deps[1].found()
+      and kms_gl_deps[2].found()
+    )
+      opengl_dep = declare_dependency(
+        compile_args: ['-DPUGL_GLES_HEADERS'],
+        dependencies: kms_gl_deps,
+      )
+    endif
+  endif
 else
   opengl_dep = dependency(
     'GL',
@@ -178,9 +206,9 @@ else
   )
 endif
 
-if is_emscripten or is_ios
-  if is_ios and get_option('cairo').enabled()
-    error('The Cairo backend is not supported on iOS')
+if is_emscripten or is_ios or is_kms
+  if (is_ios or is_kms) and get_option('cairo').enabled()
+    error('The Cairo backend is not supported on iOS or KMS')
   endif
   cairo_dep = dependency('', required: false)
 else
@@ -191,9 +219,9 @@ else
   )
 endif
 
-if is_emscripten or is_ios
-  if is_ios and get_option('vulkan').enabled()
-    error('The Vulkan backend is not supported on iOS')
+if is_emscripten or is_ios or is_kms
+  if (is_ios or is_kms) and get_option('vulkan').enabled()
+    error('The Vulkan backend is not supported on iOS or KMS')
   endif
   vulkan_dep = dependency('', required: false)
 else
@@ -238,6 +266,21 @@ if is_ios
     '-DPUGL_OBJC_CLASS_PREFIX=' + ios_objc_class_prefix,
     '-Wno-deprecated-declarations',
   ]
+
+elif is_kms
+  # Linux DRM/KMS and evdev, without a window system
+
+  if host_machine.system() != 'linux'
+    error('The KMS platform requires Linux')
+  endif
+
+  platform = 'kms'
+  platform_sources = files('src/kms.c')
+  gl_backend_deps += [opengl_dep]
+  platform_args = ['-D_POSIX_C_SOURCE=200809L']
+  core_deps = [m_dep]
+  backend_extension = '.c'
+  soversion = meson.project_version().split('.')[0]
 
 elif host_machine.system() == 'darwin'
   # MacOS
@@ -540,6 +583,7 @@ if opengl_dep.found()
     pkg.generate(
       gl_backend,
       description: 'Pugl GUI library with OpenGL backend',
+      extra_cflags: is_kms ? ['-DPUGL_GLES_HEADERS'] : [],
       filebase: gl_pkg_name,
       name: 'Pugl OpenGL',
       subdirs: [versioned_name],

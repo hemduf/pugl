@@ -122,11 +122,38 @@ else
     )
   endforeach
 
+  # Build the KMS touch demo, which draws with the CPU or OpenGL ES
+  if platform == 'kms'
+    kms_demo_args = example_defines + example_c_args
+    kms_demo_deps = [pugl_dep, pugl_stub_dep, puglutil_dep]
+    if opengl_dep.found()
+      kms_demo_args += ['-DPUGL_KMS_TOUCH_DEMO_GL']
+      kms_demo_deps += [pugl_gl_dep]
+    endif
+
+    executable(
+      'pugl_kms_touch_demo',
+      'pugl_kms_touch_demo.c',
+      c_args: kms_demo_args,
+      dependencies: kms_demo_deps,
+      implicit_include_directories: false,
+    )
+  endif
+
   # Build GL examples
   if opengl_dep.found()
     foreach example : gl_examples
       source = [example] + shader_headers
       target = example.split('.')[0]
+
+      # KMS has OpenGL ES (no fixed-function pipeline) and no embedding
+      if (
+        platform == 'kms'
+        and target in ['pugl_embed_gl_demo', 'pugl_gl2_demo']
+      )
+        continue
+      endif
+
       c_args = example_defines + example_c_args + opengl_args
       if cc.get_id() == 'gcc' and warning_level in ['everything', '3']
         c_args += ['-Wno-pedantic']

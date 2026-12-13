@@ -58,6 +58,43 @@ jobs:
       - name: Test
         run: xvfb-run -a meson test -C build --print-errorlogs
 
+  linux-kms:
+    name: Linux KMS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install build tools and EGL, GLES and GBM dependencies
+        run: |
+          python -m pip install "meson==${MESON_VERSION}" "ninja==${NINJA_VERSION}"
+          sudo apt-get update
+          sudo apt-get install -y libegl-dev libgbm-dev libgles-dev
+      - name: Configure
+        run: >-
+          meson setup build
+          --native-file build-aux/kms.ini
+          -Dbuildtype=debug
+          -Dbindings_cpp=disabled
+          -Dcairo=disabled
+          -Ddocs=disabled
+          -Dexamples=enabled
+          -Dinstall=disabled
+          -Dopengl=enabled
+          -Dstub=true
+          -Dtests=enabled
+          -Dvulkan=disabled
+          -Dwarning_level=3
+          -Dwerror=true
+      - name: Build
+        run: meson compile -C build
+      - name: Test
+        # There is no display: run headless, without the OpenGL tests
+        env:
+          PUGL_KMS_DEVICE: none
+        run: meson test -C build --print-errorlogs --no-suite display
+
   macos:
     name: macOS
     runs-on: macos-15
