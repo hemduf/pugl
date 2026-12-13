@@ -1,7 +1,7 @@
 // Copyright 2026 Pugl contributors
 // SPDX-License-Identifier: ISC
 
-// Tests native MacOS embedded view visibility and focus lifecycle
+// Tests native MacOS embedded view visibility, focus lifecycle and sizing
 
 #undef NDEBUG
 
@@ -562,6 +562,35 @@ main(void)
   // is unwinding, before it can access the drawing view or configure state.
   testNativeShowRetirement(world, parent, CALLBACK_FREE_ON_NATIVE_SHOW);
   testNativeShowRetirement(world, parent, CALLBACK_UNREALIZE_ON_NATIVE_SHOW);
+
+  // The host owns an embedded view's frame. Size hints are advice for the
+  // host, so neither they nor the default size may resize the view in layout.
+  CallbackState framed = {NULL, CALLBACK_NONE, 0U, 0U, 0U, 0U};
+  framed.view = newEmbeddedView(world, parent, &framed, onCallbackEvent);
+  CHECK(!puglSetSizeHint(framed.view, PUGL_MIN_SIZE, 100U, 60U));
+  CHECK(!puglSetSizeHint(framed.view, PUGL_MAX_SIZE, 200U, 150U));
+  CHECK(!puglRealize(framed.view));
+  CHECK(!puglShow(framed.view, PUGL_SHOW_PASSIVE));
+  NSView* const framedNative = (NSView*)puglGetNativeView(framed.view);
+  CHECK(framedNative);
+  CHECK(!puglSetSizeHint(framed.view, PUGL_MIN_SIZE, 110U, 70U));
+
+  const NSSize framedSizes[] = {{300.0, 190.0}, {40.0, 30.0}, {180.0, 120.0}};
+  for (size_t i = 0U; i < sizeof(framedSizes) / sizeof(framedSizes[0]); ++i) {
+    [framedNative
+      setFrame:NSMakeRect(
+                 4.0, 6.0, framedSizes[i].width, framedSizes[i].height)];
+    [parent setNeedsLayout:YES];
+    [parent layoutSubtreeIfNeeded];
+    CHECK(NSEqualRects(
+      [framedNative frame],
+      NSMakeRect(4.0, 6.0, framedSizes[i].width, framedSizes[i].height)));
+  }
+  // Auto Layout has nothing to apply: no size constraint, no intrinsic size.
+  CHECK([[framedNative constraints] count] == 0U);
+  CHECK([framedNative intrinsicContentSize].width == NSViewNoIntrinsicMetric);
+  CHECK([framedNative intrinsicContentSize].height == NSViewNoIntrinsicMetric);
+  puglFreeView(framed.view);
 
   puglFreeWorld(world);
 

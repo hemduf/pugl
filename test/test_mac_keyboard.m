@@ -240,6 +240,98 @@ keyEvent(NSWindow* const window, const NSEventType type)
                           keyCode:(type == NSEventTypeFlagsChanged ? 56U : 0U)];
 }
 
+// Virtual key codes from HIToolbox Events.h
+enum {
+  keyCodeKeypad5      = 0x57,
+  keyCodeKeypadDivide = 0x4B,
+  keyCodeLeftArrow    = 0x7B,
+};
+
+static NSEvent*
+keypadEvent(NSWindow* const            window,
+            const NSEventModifierFlags modifiers,
+            NSString* const            characters,
+            const unsigned short       keyCode)
+{
+  return [NSEvent keyEventWithType:NSEventTypeKeyDown
+                          location:NSZeroPoint
+                     modifierFlags:(NSEventModifierFlagNumericPad | modifiers)
+                         timestamp:3.0
+                      windowNumber:[window windowNumber]
+                           context:nil
+                        characters:characters
+       charactersIgnoringModifiers:characters
+                         isARepeat:NO
+                           keyCode:keyCode];
+}
+
+// Keypad keys keep their distinct Pugl key, and still insert their character
+// into a focused text input unless a command shortcut modifier is held.
+static void
+testKeypadText(PuglWorld* const world, NSView* const parent)
+{
+  TestState       state  = {0};
+  NSView* const   native = newEmbeddedView(world, parent, &state);
+  NSWindow* const window = [parent window];
+  CHECK([window makeFirstResponder:native]);
+  CHECK([native inputContext]);
+
+  [native keyDown:keypadEvent(window, 0U, @"5", keyCodeKeypad5)];
+  CHECK(state.presses == 1U);
+  CHECK(state.interpretations == 1U);
+
+  [native keyDown:keypadEvent(window, 0U, @"/", keyCodeKeypadDivide)];
+  CHECK(state.presses == 2U);
+  CHECK(state.interpretations == 2U);
+
+  [native keyDown:keypadEvent(
+                    window, NSEventModifierFlagCommand, @"5", keyCodeKeypad5)];
+  [native keyDown:keypadEvent(
+                    window, NSEventModifierFlagControl, @"5", keyCodeKeypad5)];
+  CHECK(state.presses == 4U);
+  CHECK(state.interpretations == 2U);
+
+  // Other special keys are still not interpreted as text.
+  const unichar left = NSLeftArrowFunctionKey;
+  [native keyDown:keypadEvent(window,
+                              0U,
+                              [NSString stringWithCharacters:&left length:1U],
+                              keyCodeLeftArrow)];
+  CHECK(state.presses == 5U);
+  CHECK(state.interpretations == 2U);
+
+  CHECK([window makeFirstResponder:parent]);
+  puglFreeView(state.view);
+}
+
+// A character outside the Basic Multilingual Plane is one UTF-16 surrogate
+// pair, but one Unicode scalar and one text event.
+static void
+testSupplementaryText(PuglWorld* const world, NSView* const parent)
+{
+  TestState     state  = {0};
+  NSView* const native = newEmbeddedView(world, parent, &state);
+
+  [(id<NSTextInputClient>)native insertText:@"\U0001F600"
+                           replacementRange:NSMakeRange(NSNotFound, 0)];
+  CHECK(state.text == 1U);
+  CHECK(state.lastText.character == 0x1F600U);
+  CHECK(state.lastText.string[0] == (char)0xF0);
+  CHECK(state.lastText.string[1] == (char)0x9F);
+  CHECK(state.lastText.string[2] == (char)0x98);
+  CHECK(state.lastText.string[3] == (char)0x80);
+  CHECK(state.lastText.string[4] == '\0');
+
+  [(id<NSTextInputClient>)native insertText:@"\u00E9\U0001F600z"
+                           replacementRange:NSMakeRange(NSNotFound, 0)];
+  CHECK(state.text == 4U);
+  CHECK(state.lastText.character == 'z');
+  CHECK(state.lastText.string[0] == 'z');
+  CHECK(state.lastText.string[1] == '\0');
+
+  puglFreeView(state.view);
+}
+
 static void
 testRetirement(PuglWorld* const  world,
                NSView* const     parent,
@@ -351,6 +443,8 @@ main(void)
   }
   testTextRetirement(world, parent, false);
   testTextRetirement(world, parent, true);
+  testKeypadText(world, parent);
+  testSupplementaryText(world, parent);
 
   // Multi-character insertion stops when the first text callback retires the
   // view.  A retained, retired wrapper safely ignores subsequent native input.

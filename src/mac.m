@@ -463,7 +463,7 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
 
 - (NSSize)intrinsicContentSize
 {
-  if (!puglview) {
+  if (!puglview || puglview->parent) {
     return NSMakeSize(NSViewNoIntrinsicMetric, NSViewNoIntrinsicMetric);
   }
 
@@ -1219,7 +1219,17 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
   [self retain];
   puglDispatchEvent(puglview, &pressEvent);
 
-  if (puglview && !spec) {
+  // Pugl preserves distinct keypad key symbols for host shortcuts. Cocoa still
+  // needs the original event to insert a localized character into a focused
+  // field.
+  const bool keypadText =
+    (spec >= PUGL_KEY_PAD_0 && spec <= PUGL_KEY_PAD_9) ||
+    (spec >= PUGL_KEY_PAD_EQUAL && spec <= PUGL_KEY_PAD_DIVIDE);
+  if (puglview &&
+      (!spec || (keypadText &&
+                 !([event modifierFlags] &
+                   (NSEventModifierFlagCommand | NSEventModifierFlagControl)) &&
+                 [self inputContext]))) {
     [self interpretKeyEvents:@[event]];
   }
   [self release];
@@ -1353,18 +1363,29 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
   const NSPoint wloc = [self eventLocation:event];
   const NSPoint rloc = [NSEvent mouseLocation];
   [self retain];
-  for (size_t i = 0; puglview && i < [characters length]; ++i) {
-    const uint32_t code    = [characters characterAtIndex:i];
-    char           utf8[8] = {0};
-    NSUInteger     len     = 0;
+  // PUGL_TEXT carries one Unicode scalar. NSString indexes UTF-16 code units.
+  const NSUInteger length = [characters length];
+  for (NSUInteger i = 0; puglview && i < length;) {
+    const unichar lead = [characters characterAtIndex:i];
+    const BOOL    pair =
+      CFStringIsSurrogateHighCharacter(lead) && i + 1U < length &&
+      CFStringIsSurrogateLowCharacter([characters characterAtIndex:i + 1U]);
+    const NSRange range = NSMakeRange(i, pair ? 2U : 1U);
+    i += range.length;
 
-    [characters getBytes:utf8
-               maxLength:sizeof(utf8)
-              usedLength:&len
-                encoding:NSUTF8StringEncoding
-                 options:(NSStringEncodingConversionOptions)0
-                   range:NSMakeRange(i, i + 1)
-          remainingRange:nil];
+    char       utf8[8] = {0};
+    NSUInteger len     = 0;
+    if (![characters getBytes:utf8
+                    maxLength:sizeof(utf8)
+                   usedLength:&len
+                     encoding:NSUTF8StringEncoding
+                      options:(NSStringEncodingConversionOptions)0
+                        range:range
+               remainingRange:nil] ||
+        !len) {
+      continue;
+    }
+    const uint32_t code = puglDecodeUTF8((const uint8_t*)utf8);
 
     PuglTextEvent ev = {
       PUGL_TEXT,
@@ -1769,7 +1790,8 @@ puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
     return PUGL_FAILURE;
   }
 
-  if (!view->impl->wrapperView) {
+  // Size limits of an embedded view are advice for its host, not constraints.
+  if (!view->impl->wrapperView || view->parent) {
     return PUGL_SUCCESS;
   }
 
@@ -1962,7 +1984,8 @@ puglRealize(PuglView* view)
   [impl->wrapperView initWithFrame:framePt];
 
   // Set wrapperView size constraints
-  [impl->wrapperView setTranslatesAutoresizingMaskIntoConstraints:NO];
+  [impl->wrapperView
+    setTranslatesAutoresizingMaskIntoConstraints:(view->parent ? YES : NO)];
   puglReconfigure(view);
 
   // Create draw view to be rendered to
