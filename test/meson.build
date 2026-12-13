@@ -194,6 +194,21 @@ if platform == 'win'
   )
 endif
 
+# Win32 regression for windows destroyed by their host
+if platform == 'win'
+  test(
+    'win_host_destroy',
+    executable(
+      'test_win_host_destroy',
+      'test_win_host_destroy.c',
+      c_args: test_c_args + platform_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
+endif
+
 # Tests that need an OpenGL backend
 if opengl_dep.found()
   foreach test : gl_tests

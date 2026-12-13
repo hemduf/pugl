@@ -246,7 +246,7 @@ puglWinGlCreate(PuglView* view)
     return PUGL_CREATE_CONTEXT_FAILED;
   }
 
-  if (!(surface->hglrc = wglCreateContext(impl->hdc))) {
+  if (!surface->hglrc && !(surface->hglrc = wglCreateContext(impl->hdc))) {
     return PUGL_CREATE_CONTEXT_FAILED;
   }
 
@@ -265,7 +265,9 @@ puglWinGlDestroy(PuglView* view)
 {
   PuglWinGlSurface* surface = (PuglWinGlSurface*)view->impl->surface;
   if (surface) {
-    wglMakeCurrent(NULL, NULL);
+    if (wglGetCurrentContext() == surface->hglrc) {
+      wglMakeCurrent(NULL, NULL);
+    }
     wglDeleteContext(surface->hglrc);
     surface->hglrc = NULL;
   }
@@ -275,23 +277,32 @@ static PuglStatus
 puglWinGlEnter(PuglView* view, const bool expose)
 {
   PuglWinGlSurface* surface = (PuglWinGlSurface*)view->impl->surface;
-  if (!surface || !surface->hglrc) {
+  if (!surface || !surface->hglrc || !view->impl->hwnd || !view->impl->hdc) {
     return PUGL_FAILURE;
   }
 
   const PuglStatus st = puglWinEnter(view, expose);
-  wglMakeCurrent(view->impl->hdc, surface->hglrc);
-  return st;
+  if (st) {
+    return st;
+  }
+  if (!wglMakeCurrent(view->impl->hdc, surface->hglrc)) {
+    (void)puglWinLeave(view, expose);
+    return PUGL_FAILURE;
+  }
+  return PUGL_SUCCESS;
 }
 
 static PuglStatus
 puglWinGlLeave(PuglView* view, const bool expose)
 {
-  if (expose) {
-    SwapBuffers(view->impl->hdc);
+  PuglWinGlSurface* const surface = (PuglWinGlSurface*)view->impl->surface;
+  if (surface && surface->hglrc && wglGetCurrentContext() == surface->hglrc) {
+    if (expose && view->impl->hwnd && view->impl->hdc) {
+      SwapBuffers(view->impl->hdc);
+    }
+    wglMakeCurrent(NULL, NULL);
   }
 
-  wglMakeCurrent(NULL, NULL);
   return puglWinLeave(view, expose);
 }
 

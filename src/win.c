@@ -330,8 +330,8 @@ puglRealize(PuglView* view)
   PuglInternals* impl = view->impl;
   PuglStatus     st   = PUGL_SUCCESS;
 
-  // Ensure that we're unrealized
-  if (impl->hwnd) {
+  // An externally destroyed view must be freed by its owner before reuse.
+  if (impl->hwnd || view->stage != PUGL_VIEW_STAGE_ALLOCATED) {
     return PUGL_FAILURE;
   }
 
@@ -440,6 +440,9 @@ puglHide(PuglView* view)
     return PUGL_BAD_CALL;
   }
 
+  if (!view->impl->hwnd) {
+    return PUGL_FAILURE;
+  }
   ShowWindow(view->impl->hwnd, SW_HIDE);
   return PUGL_SUCCESS;
 }
@@ -1177,13 +1180,14 @@ handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
 PuglStatus
 puglGrabFocus(PuglView* view)
 {
-  return puglWinStatus(!!SetFocus(view->impl->hwnd));
+  return view->impl->hwnd ? puglWinStatus(!!SetFocus(view->impl->hwnd))
+                          : PUGL_FAILURE;
 }
 
 bool
 puglHasFocus(const PuglView* view)
 {
-  return GetFocus() == view->impl->hwnd;
+  return view->impl->hwnd && GetFocus() == view->impl->hwnd;
 }
 
 PuglStatus
@@ -1297,6 +1301,9 @@ puglStartTimer(PuglView* view, uintptr_t id, double timeout)
 {
   const double msec = floor(timeout * 1000.0);
 
+  if (!view->impl->hwnd) {
+    return PUGL_FAILURE;
+  }
   SetTimer(view->impl->hwnd, PUGL_USER_TIMER_MIN + id, (UINT)msec, NULL);
   return PUGL_SUCCESS;
 }
@@ -1304,7 +1311,9 @@ puglStartTimer(PuglView* view, uintptr_t id, double timeout)
 PuglStatus
 puglStopTimer(PuglView* view, uintptr_t id)
 {
-  return puglWinStatus(KillTimer(view->impl->hwnd, PUGL_USER_TIMER_MIN + id));
+  return view->impl->hwnd ? puglWinStatus(KillTimer(view->impl->hwnd,
+                                                    PUGL_USER_TIMER_MIN + id))
+                          : PUGL_FAILURE;
 }
 
 PuglStatus
@@ -1366,11 +1375,17 @@ puglDispatchWinEvents(PuglWorld* world)
   }
 
   for (size_t i = 0; i < world->numViews; ++i) {
-    PostMessage(world->views[i]->impl->hwnd, PUGL_LOCAL_MARK_MSG, 0, 0);
+    const HWND hwnd = world->views[i]->impl->hwnd;
+    if (hwnd) {
+      PostMessage(hwnd, PUGL_LOCAL_MARK_MSG, 0, 0);
+    }
   }
 
   for (size_t i = 0; i < world->numViews; ++i) {
-    puglDispatchViewEvents(world->views[i]->impl->hwnd);
+    const HWND hwnd = world->views[i]->impl->hwnd;
+    if (hwnd) {
+      puglDispatchViewEvents(hwnd);
+    }
   }
 
   return PUGL_SUCCESS;
@@ -1403,12 +1418,15 @@ puglUpdateWorld(PuglWorld* world, const double timeout)
   for (size_t i = 0; i < world->numViews; ++i) {
     if (puglGetVisible(world->views[i])) {
       puglDispatchSimpleEvent(world->views[i], PUGL_UPDATE);
-      if (world->views[i]->hints[PUGL_CONTINUOUS]) {
+      if (world->views[i]->hints[PUGL_CONTINUOUS] &&
+          world->views[i]->impl->hwnd) {
         InvalidateRect(world->views[i]->impl->hwnd, NULL, false);
       }
     }
 
-    UpdateWindow(world->views[i]->impl->hwnd);
+    if (world->views[i]->impl->hwnd) {
+      UpdateWindow(world->views[i]->impl->hwnd);
+    }
   }
 
   return st;
@@ -1428,6 +1446,20 @@ wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     PostMessage(hwnd, PUGL_LOCAL_CLOSE_MSG, wParam, lParam);
     return 0;
   case WM_DESTROY:
+    if (view && hwnd == view->impl->hwnd) {
+      PuglInternals* const impl = view->impl;
+      // The host owns this destruction. Retire Win32 resources while the
+      // window is still valid, but leave GL/retained cleanup to the owner.
+      // Dispatching an unrealize callback here can interrupt an active paint.
+      SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
+      impl->hwnd   = NULL;
+      impl->mapped = false;
+      memset(&view->lastConfigure, 0, sizeof(PuglConfigureEvent));
+      if (impl->hdc) {
+        ReleaseDC(hwnd, impl->hdc);
+        impl->hdc = NULL;
+      }
+    }
     return 0;
   default:
     if (view && hwnd == view->impl->hwnd) {
@@ -1450,6 +1482,9 @@ puglGetTime(const PuglWorld* world)
 PuglStatus
 puglObscureView(PuglView* view)
 {
+  if (!view->impl->hwnd) {
+    return PUGL_FAILURE;
+  }
   return view->world->state == PUGL_WORLD_EXPOSING
            ? PUGL_BAD_CALL
            : puglWinStatus(InvalidateRect(view->impl->hwnd, NULL, false));
@@ -1462,6 +1497,9 @@ puglObscureRegion(PuglView* const view,
                   const unsigned  width,
                   const unsigned  height)
 {
+  if (!view->impl->hwnd) {
+    return PUGL_FAILURE;
+  }
   PuglStatus st = puglPreObscureRegion(view, x, y, width, height);
   if (st) {
     return st;
@@ -1971,9 +2009,18 @@ void
 puglWinDetach(PuglView* view)
 {
   PuglInternals* const impl = view->impl;
+  const HWND           hwnd = impl->hwnd;
 
-  ReleaseDC(impl->hwnd, impl->hdc);
-  DestroyWindow(impl->hwnd);
+  // A host may already have destroyed the window (see WM_DESTROY), possibly
+  // from a callback during unrealize. Only retire a window that still exists.
+  if (hwnd) {
+    SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
+    if (impl->hdc) {
+      ReleaseDC(hwnd, impl->hdc);
+    }
+    DestroyWindow(hwnd);
+  }
+
   impl->hwnd = NULL;
   impl->hdc  = NULL;
 }
@@ -1991,7 +2038,7 @@ puglWinEnter(PuglView* view, const bool expose)
 PuglStatus
 puglWinLeave(PuglView* view, const bool expose)
 {
-  if (expose) {
+  if (expose && view->impl->hwnd) {
     EndPaint(view->impl->hwnd, &view->impl->paint);
   }
 
