@@ -200,6 +200,7 @@ puglWinGlDetach(PuglView* view)
 {
   free(view->impl->surface);
   view->impl->surface = NULL;
+  puglWinDetach(view);
 }
 
 static PuglStatus

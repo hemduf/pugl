@@ -243,6 +243,21 @@ if opengl_dep.found()
   endforeach
 endif
 
+# Win32 regression for windows left alive by the OpenGL backend
+if platform == 'win' and opengl_dep.found()
+  test(
+    'win_gl_close',
+    executable(
+      'test_win_gl_close',
+      'test_win_gl_close.c',
+      c_args: test_c_args + opengl_args + platform_args,
+      dependencies: [pugl_dep, pugl_gl_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
+endif
+
 # Tests that need a Cairo backend
 if cairo_dep.found()
   foreach test : cairo_tests
