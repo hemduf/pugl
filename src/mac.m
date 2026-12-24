@@ -822,6 +822,24 @@ getModifiers(const NSEvent* const ev)
           ((modifierFlags & (1U << 16U)) ? PUGL_MOD_CAPS_LOCK : 0));
 }
 
+/// Return the characters of a key as if no modifier was pressed.
+/// AppKit keeps Shift applied in charactersIgnoringModifiers.
+static NSString*
+unmodifiedCharacters(NSEvent* const ev)
+{
+  if ([ev modifierFlags] & NSEventModifierFlagShift) {
+    if (@available(macOS 10.15, *)) {
+      NSString* const chars =
+        [ev charactersByApplyingModifiers:(NSEventModifierFlags)0U];
+      if ([chars length]) {
+        return chars;
+      }
+    }
+  }
+
+  return [ev charactersIgnoringModifiers];
+}
+
 static PuglKey
 keySymToSpecial(const NSEvent* const ev)
 {
@@ -1197,7 +1215,7 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
   const NSPoint   wloc  = [self eventLocation:event];
   const NSPoint   rloc  = [NSEvent mouseLocation];
   const PuglKey   spec  = keySymToSpecial(event);
-  const NSString* chars = [event charactersIgnoringModifiers];
+  const NSString* chars = unmodifiedCharacters(event);
   const char*     str   = [[chars lowercaseString] UTF8String];
   const uint32_t  code  = (spec ? spec : puglDecodeUTF8((const uint8_t*)str));
 
@@ -1244,7 +1262,7 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
   const NSPoint   wloc  = [self eventLocation:event];
   const NSPoint   rloc  = [NSEvent mouseLocation];
   const PuglKey   spec  = keySymToSpecial(event);
-  const NSString* chars = [event charactersIgnoringModifiers];
+  const NSString* chars = unmodifiedCharacters(event);
   const char*     str   = [[chars lowercaseString] UTF8String];
   const uint32_t  code  = (spec ? spec : puglDecodeUTF8((const uint8_t*)str));
 

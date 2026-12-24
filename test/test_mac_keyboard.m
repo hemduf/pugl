@@ -83,6 +83,7 @@ typedef struct {
   NSView*            parent;
   NSAutoreleasePool* callbackPool;
   PuglTextEvent      lastText;
+  PuglKeyEvent       lastKey;
 } TestState;
 
 static const char stateKey = 0;
@@ -160,9 +161,11 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   switch (event->type) {
   case PUGL_KEY_PRESS:
     ++state->presses;
+    state->lastKey = event->key;
     break;
   case PUGL_KEY_RELEASE:
     ++state->releases;
+    state->lastKey = event->key;
     break;
   case PUGL_TEXT:
     ++state->text;
@@ -301,6 +304,82 @@ testKeypadText(PuglWorld* const world, NSView* const parent)
   CHECK(state.interpretations == 2U);
 
   CHECK([window makeFirstResponder:parent]);
+  puglFreeView(state.view);
+}
+
+static NSEvent*
+layoutEvent(NSWindow* const            window,
+            const NSEventType          type,
+            const NSEventModifierFlags modifiers,
+            const unsigned short       keyCode)
+{
+  NSEvent* const plain = [NSEvent keyEventWithType:type
+                                          location:NSZeroPoint
+                                     modifierFlags:0U
+                                         timestamp:4.0
+                                      windowNumber:[window windowNumber]
+                                           context:nil
+                                        characters:@"a"
+                       charactersIgnoringModifiers:@"a"
+                                         isARepeat:NO
+                                           keyCode:keyCode];
+
+  // The characters that the current layout gives, whatever it is
+  NSString* const chars = [plain charactersByApplyingModifiers:modifiers];
+  return [NSEvent keyEventWithType:type
+                          location:NSZeroPoint
+                     modifierFlags:modifiers
+                         timestamp:4.0
+                      windowNumber:[window windowNumber]
+                           context:nil
+                        characters:chars
+       charactersIgnoringModifiers:chars
+                         isARepeat:NO
+                           keyCode:keyCode];
+}
+
+// The key is the unshifted character, so it is the same with and without Shift,
+// and a release has the key of its press when Shift is released first.
+static void
+testShiftedKeys(PuglWorld* const world, NSView* const parent)
+{
+  TestState       state      = {0};
+  NSView* const   native     = newEmbeddedView(world, parent, &state);
+  NSWindow* const window     = [parent window];
+  unsigned        nDifferent = 0U;
+
+  // Every key of the main block, from A to the grave accent, except Return
+  for (unsigned short code = 0U; code <= 0x32U; ++code) {
+    if (code == 0x24U || code == 0x34U) {
+      continue;
+    }
+
+    NSEvent* const plain = layoutEvent(window, NSEventTypeKeyDown, 0U, code);
+    NSEvent* const shifted =
+      layoutEvent(window, NSEventTypeKeyDown, NSEventModifierFlagShift, code);
+    if (![[plain characters] length] || ![[shifted characters] length]) {
+      continue; // Dead key
+    }
+
+    [native keyDown:plain];
+    const uint32_t key = state.lastKey.key;
+    CHECK(key);
+
+    [native keyDown:shifted];
+    CHECK(state.lastKey.key == key);
+    CHECK(state.lastKey.state & PUGL_MOD_SHIFT);
+    [native keyUp:layoutEvent(window, NSEventTypeKeyUp, 0U, code)];
+    CHECK(state.lastKey.key == key);
+    [native keyUp:layoutEvent(
+                    window, NSEventTypeKeyUp, NSEventModifierFlagShift, code)];
+    CHECK(state.lastKey.key == key);
+
+    nDifferent += ![[[plain characters] lowercaseString]
+      isEqualToString:[[shifted characters] lowercaseString]];
+  }
+
+  // Digits and punctuation, at least, have another character with Shift
+  CHECK(nDifferent >= 10U);
   puglFreeView(state.view);
 }
 
@@ -445,6 +524,7 @@ main(void)
   testTextRetirement(world, parent, true);
   testKeypadText(world, parent);
   testSupplementaryText(world, parent);
+  testShiftedKeys(world, parent);
 
   // Multi-character insertion stops when the first text callback retires the
   // view.  A retained, retired wrapper safely ignores subsequent native input.
