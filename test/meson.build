@@ -129,6 +129,17 @@ if platform == 'kms'
     suite: 'unit',
   )
 
+  test(
+    'kms_headless',
+    executable(
+      'test_kms_headless',
+      'test_kms_headless.c',
+      c_args: test_c_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
 endif
 
 # MacOS native drag-and-drop destination regression

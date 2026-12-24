@@ -22,7 +22,8 @@ PUGL_BEGIN_DECLS
 
    - `PUGL_KMS_DEVICE`: DRM card to use (for example `/dev/dri/card0`), or
      `none` for a headless world without any display.  By default, the first
-     card with a connected output.
+     card with a connected output.  A world created with
+     #PUGL_KMS_WORLD_HEADLESS is headless whatever this is.
 
    - `PUGL_KMS_ROTATION`: 0, 90, 180, or 270.  Clockwise rotation, in degrees,
      of the logical view relative to the native display.  Input is transformed
@@ -53,6 +54,25 @@ PUGL_BEGIN_DECLS
    @ingroup pugl
    @{
 */
+
+/**
+   World flags specific to the KMS platform.
+
+   These may be combined with #PuglWorldFlag values in the flags given to
+   puglNewWorld().
+*/
+typedef enum {
+  /**
+     Create a headless world, without any display.
+
+     This is like setting `PUGL_KMS_DEVICE` to `none`, but only for this
+     world, and without changing the environment.  No DRM device is opened,
+     even if one exists, and input devices are used only if `PUGL_KMS_INPUT`
+     is `1`.  The world still has a poll file descriptor, timers, and views
+     with the stub backend.
+  */
+  PUGL_KMS_WORLD_HEADLESS = 1U << 16U,
+} PuglKmsWorldFlag;
 
 /**
    The native world of the KMS platform, from puglGetNativeWorld().
