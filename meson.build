@@ -274,17 +274,32 @@ elif is_kms
     error('The KMS platform requires Linux')
   endif
 
-  xkbcommon_dep = dependency(
-    'xkbcommon',
-    include_type: 'system',
-    required: false,
-  )
-  if not xkbcommon_dep.found()
-    xkbcommon_dep = cc.find_library('xkbcommon')
+  # Keyboards need xkbcommon, without it they are ignored
+  xkbcommon_dep = dependency('', required: false)
+  if not get_option('xkbcommon').disabled()
+    xkbcommon_dep = dependency(
+      'xkbcommon',
+      include_type: 'system',
+      required: false,
+    )
+    if not xkbcommon_dep.found()
+      xkbcommon_dep = cc.find_library(
+        'xkbcommon',
+        has_headers: ['xkbcommon/xkbcommon.h', 'xkbcommon/xkbcommon-compose.h'],
+        required: get_option('xkbcommon'),
+      )
+    endif
   endif
 
+  kms_keyboard = xkbcommon_dep.found()
+
   platform = 'kms'
-  platform_sources = files('src/kms.c', 'src/kms_cursor.c', 'src/kms_input.c')
+  platform_sources = files(
+    'src/kms.c',
+    'src/kms_cursor.c',
+    'src/kms_input.c',
+    kms_keyboard ? 'src/kms_keyboard.c' : 'src/kms_keyboard_none.c',
+  )
   gl_backend_deps += [opengl_dep]
   platform_args = ['-D_POSIX_C_SOURCE=200809L']
   core_deps = [m_dep, xkbcommon_dep]
@@ -779,6 +794,12 @@ if not meson.is_subproject()
         'Refresh rate support (XRandR)': xrandr_dep.found(),
         'Timer support (XSync)': use_xsync,
       },
+      bool_yn: true,
+      section: 'Configuration',
+    )
+  elif platform == 'kms'
+    summary(
+      {'Keyboard support (xkbcommon)': kms_keyboard},
       bool_yn: true,
       section: 'Configuration',
     )

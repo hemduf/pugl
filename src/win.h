@@ -41,6 +41,7 @@ struct PuglInternalsImpl {
   bool            dropOfferActive;
   bool            dropAccepted;
   bool            activated;
+  wchar_t         highSurrogate; ///< First half of a character being received
 };
 
 PUGL_API PuglWinPFD

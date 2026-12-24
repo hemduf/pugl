@@ -609,12 +609,12 @@ static uint32_t
 puglDecodeUTF16(const wchar_t* buf, const int len)
 {
   const uint32_t c0 = buf[0];
-  const uint32_t c1 = buf[0];
   if (c0 >= 0xD800U && c0 < 0xDC00U) {
     if (len < 2) {
       return 0xFFFD; // Surrogate, but length is only 1
     }
 
+    const uint32_t c1 = buf[1];
     if (c1 >= 0xDC00U && c1 <= 0xDFFFU) {
       return ((c0 & 0x03FFU) << 10U) + (c1 & 0x03FFU) + 0x10000U;
     }
@@ -675,8 +675,19 @@ initKeyEvent(PuglKeyEvent* event,
 static void
 initCharEvent(PuglEvent* event, PuglView* view, WPARAM wParam, LPARAM lParam)
 {
-  const wchar_t utf16[2] = {(wchar_t)(wParam & 0xFFFFU),
-                            (wchar_t)((wParam >> 16U) & 0xFFFFU)};
+  // Windows sends a message for each UTF-16 unit, so a character above U+FFFF
+  // arrives in two.  Keep the first half until the second one arrives, and
+  // ignore a half that arrives alone.
+  const wchar_t unit = (wchar_t)(wParam & 0xFFFFU);
+  const wchar_t high = view->impl->highSurrogate;
+
+  view->impl->highSurrogate = IS_HIGH_SURROGATE(unit) ? unit : L'\0';
+  if (IS_HIGH_SURROGATE(unit) || (IS_LOW_SURROGATE(unit) && !high)) {
+    return;
+  }
+
+  const bool    pair     = IS_LOW_SURROGATE(unit);
+  const wchar_t utf16[2] = {pair ? high : unit, pair ? unit : L'\0'};
 
   initKeyEvent(&event->key, view, true, wParam, lParam);
   event->type           = PUGL_TEXT;
@@ -782,9 +793,9 @@ handleDropFiles(PuglView* const view, const HDROP drop, PuglEvent* const event)
           continue;
         }
 
-        const size_t uriLen  = (size_t)utf8Len - 1U;
-        char* const  resized = (char*)realloc(
-          impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
+        const size_t uriLen = (size_t)utf8Len - 1U;
+        char* const  resized =
+          (char*)realloc(impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
         if (!resized) {
           continue;
         }
@@ -796,9 +807,9 @@ handleDropFiles(PuglView* const view, const HDROP drop, PuglEvent* const event)
           continue;
         }
 #else
-        const size_t uriLen  = (size_t)urlLen;
-        char* const  resized = (char*)realloc(
-          impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
+        const size_t uriLen = (size_t)urlLen;
+        char* const  resized =
+          (char*)realloc(impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
         if (!resized) {
           continue;
         }
@@ -1210,7 +1221,6 @@ puglIsTextInputActive(const PuglView* view)
   (void)view;
   return false;
 }
-
 
 static bool
 styleIsMaximized(const PuglViewStyleFlags flags)
@@ -1699,7 +1709,7 @@ puglRejectOffer(PuglView* const                 view,
                 const int                       regionX,
                 const int                       regionY,
                 const unsigned                  regionWidth,
-                const unsigned regionHeight)
+                const unsigned                  regionHeight)
 {
   (void)regionX;
   (void)regionY;
@@ -1796,33 +1806,40 @@ puglSetClipboard(PuglView* const     view,
     return PUGL_UNSUPPORTED;
   }
 
-  if (!OpenClipboard(impl->hwnd)) {
-    return PUGL_UNKNOWN_ERROR;
-  }
-
   // Measure string and allocate global memory for clipboard
   const char* str   = (const char*)impl->clipboard.data;
   const int   wsize = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
   HGLOBAL     mem = GlobalAlloc(GMEM_MOVEABLE, (size_t)wsize * sizeof(wchar_t));
   if (!mem) {
-    CloseClipboard();
-    return PUGL_UNKNOWN_ERROR;
+    return PUGL_NO_MEMORY;
   }
 
   // Lock global memory
   wchar_t* wstr = (wchar_t*)GlobalLock(mem);
   if (!wstr) {
     GlobalFree(mem);
-    CloseClipboard();
     return PUGL_UNKNOWN_ERROR;
   }
 
-  // Convert string into global memory and set it as clipboard data
-  MultiByteToWideChar(CP_UTF8, 0, str, (int)len, wstr, wsize);
+  // Convert string into global memory, with its terminator
+  MultiByteToWideChar(CP_UTF8, 0, str, -1, wstr, wsize);
   GlobalUnlock(mem);
-  SetClipboardData(CF_UNICODETEXT, mem);
-  CloseClipboard();
-  return PUGL_SUCCESS;
+
+  // Replace everything on the clipboard, including the formats we don't set
+  st = PUGL_UNKNOWN_ERROR;
+  if (OpenClipboard(impl->hwnd)) {
+    if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem)) {
+      mem = NULL; // Now owned by the system
+      st  = PUGL_SUCCESS;
+    }
+    CloseClipboard();
+  }
+
+  if (mem) {
+    GlobalFree(mem);
+  }
+
+  return st;
 }
 
 PuglStatus

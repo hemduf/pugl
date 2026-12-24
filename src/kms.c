@@ -576,8 +576,7 @@ puglAllocWorldInternals(void)
 }
 
 PuglStatus
-puglInitWorldInternals(PuglWorld* const     world,
-                       const PuglWorldFlags PUGL_UNUSED(flags))
+puglInitWorldInternals(PuglWorld* const world, const PuglWorldFlags flags)
 {
   PuglWorldInternals* const impl   = world->impl;
   const char* const         device = getenv("PUGL_KMS_DEVICE");
@@ -594,7 +593,8 @@ puglInitWorldInternals(PuglWorld* const     world,
   impl->hotplug.fd    = -1;
   impl->rotation      = envRotation();
   impl->scaleFactor   = envScale();
-  impl->headless      = device && !strcmp(device, "none");
+  impl->headless      = (flags & (PuglWorldFlags)PUGL_KMS_WORLD_HEADLESS) ||
+                   (device && !strcmp(device, "none"));
 
   if ((impl->native.pollFd = epoll_create1(EPOLL_CLOEXEC)) < 0 ||
       (impl->wake.fd = eventfd(0U, EFD_NONBLOCK | EFD_CLOEXEC)) < 0 ||
