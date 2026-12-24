@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include <assert.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 #include <wchar.h>
@@ -22,6 +23,19 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   (void)view;
   (void)event;
   return PUGL_SUCCESS;
+}
+
+// Open the clipboard, which other programs may also open after each change
+static void
+openClipboard(const HWND owner)
+{
+  bool opened = OpenClipboard(owner);
+  for (unsigned i = 0U; !opened && i < 100U; ++i) {
+    Sleep(20U);
+    opened = OpenClipboard(owner);
+  }
+
+  assert(opened);
 }
 
 static void
@@ -45,7 +59,7 @@ copyFormatted(const HWND owner, const UINT html)
   static const wchar_t text[]   = L"old";
   static const char    markup[] = "<b>old</b>";
 
-  assert(OpenClipboard(owner));
+  openClipboard(owner);
   assert(EmptyClipboard());
   give(CF_UNICODETEXT, text, sizeof(text));
   give(html, markup, sizeof(markup));
@@ -56,7 +70,7 @@ copyFormatted(const HWND owner, const UINT html)
 static void
 checkText(const wchar_t* const expected)
 {
-  assert(OpenClipboard(NULL));
+  openClipboard(NULL);
 
   const HANDLE mem = GetClipboardData(CF_UNICODETEXT);
   assert(mem);
@@ -99,7 +113,7 @@ holdClipboard(void* const data)
     0, L"STATIC", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
 
   assert(hwnd);
-  assert(OpenClipboard(hwnd));
+  openClipboard(hwnd);
   assert(SetEvent(holder->opened));
   Sleep(holder->duration);
   assert(CloseClipboard());

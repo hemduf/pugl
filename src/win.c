@@ -1742,15 +1742,13 @@ openClipboard(const HWND hwnd)
 {
   static const unsigned maxTries = 16U;
 
-  for (unsigned i = 0U; i < maxTries; ++i) {
-    if (OpenClipboard(hwnd)) {
-      return true;
-    }
-
+  bool opened = OpenClipboard(hwnd);
+  for (unsigned i = 1U; !opened && i < maxTries; ++i) {
     Sleep(5U);
+    opened = OpenClipboard(hwnd);
   }
 
-  return false;
+  return opened;
 }
 
 const void*
