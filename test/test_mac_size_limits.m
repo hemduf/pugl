@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: ISC
 
 // Tests that a MacOS window keeps a size within its limits, the limits
-// included, and that a new limit replaces the previous one
+// included, and that a new limit replaces the previous one.  The windows fit in
+// a screen of 1024 by 768 pixels, since AppKit shortens a window that doesn't.
 
 #undef NDEBUG
 
@@ -160,20 +161,20 @@ testChangedLimits(PuglWorld* const world)
 
   // A lower minimum and a higher maximum replace the previous limits
   CHECK(!puglSetSizeHint(view, PUGL_MIN_SIZE, 200U, 160U));
-  CHECK(!puglSetSizeHint(view, PUGL_MAX_SIZE, 1000U, 700U));
+  CHECK(!puglSetSizeHint(view, PUGL_MAX_SIZE, 880U, 620U));
   setAndCheckSize(view, 300U, 200U);
   setAndCheckSize(view, 200U, 160U);
-  setAndCheckSize(view, 900U, 660U);
-  setAndCheckSize(view, 1000U, 700U);
+  setAndCheckSize(view, 860U, 610U);
+  setAndCheckSize(view, 880U, 620U);
   const PuglArea minimum = {200U, 160U};
-  const PuglArea maximum = {1000U, 700U};
+  const PuglArea maximum = {880U, 620U};
   checkLimits(view, minimum, maximum);
 
   // The widest limits that can be set
   CHECK(!puglSetSizeHint(view, PUGL_MIN_SIZE, 1U, 1U));
   CHECK(!puglSetSizeHint(view, PUGL_MAX_SIZE, INT16_MAX, INT16_MAX));
   setAndCheckSize(view, 180U, 140U);
-  setAndCheckSize(view, 800U, 640U);
+  setAndCheckSize(view, 820U, 616U);
 
   // The window follows a limit that excludes its size
   CHECK(!puglSetSizeHint(view, PUGL_MAX_SIZE, 600U, 500U));
@@ -264,7 +265,7 @@ checkStableAspect(PuglWorld* const world,
 {
   PuglView* const view = newView(world, 640U, 480U);
   CHECK(!puglSetSizeHint(view, PUGL_MIN_SIZE, 60U, 40U));
-  CHECK(!puglSetSizeHint(view, PUGL_MAX_SIZE, 1200U, 900U));
+  CHECK(!puglSetSizeHint(view, PUGL_MAX_SIZE, 1000U, 640U));
   CHECK(!puglSetSizeHint(view, PUGL_FIXED_ASPECT, aspect.width, aspect.height));
   show(view);
   CHECK(!puglSetSizeHint(
@@ -318,11 +319,12 @@ testAspects(PuglWorld* const world)
   static const PuglArea screen    = {16U, 9U};
   static const PuglArea paper     = {707U, 1000U};
   static const PuglArea strip     = {100U, 1U};
-  static const PuglArea requested = {1000U, 700U};
-  static const PuglArea narrow    = {333U, 701U};
-  checkStableAspect(world, screen, requested);
+  static const PuglArea forScreen = {876U, 606U};
+  static const PuglArea forPaper  = {882U, 612U};
+  static const PuglArea narrow    = {333U, 608U};
+  checkStableAspect(world, screen, forScreen);
   checkStableAspect(world, screen, narrow);
-  checkStableAspect(world, paper, requested);
+  checkStableAspect(world, paper, forPaper);
   checkStableAspect(world, paper, narrow);
 
   // A direction that the ratio rounds down to nothing keeps one pixel
