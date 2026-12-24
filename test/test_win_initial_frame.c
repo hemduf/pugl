@@ -75,7 +75,7 @@ realizedFrame(PuglView* const view)
   assert(GetWindowRect(hwnd, &frame.window));
   assert(GetClientRect(hwnd, &frame.client));
 
-  // The view knows the size that its window really has
+  // Once it is configured, the view knows the size that its window really has
   assert(!puglShow(view, PUGL_SHOW_PASSIVE));
   assert(!puglUpdate(puglGetWorld(view), 0.0));
   frame.size = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
@@ -94,6 +94,20 @@ testFittingWindow(PuglWorld* const world, const RECT area)
     assert(isInside(frame.window, area));
     puglFreeView(view);
   }
+}
+
+// Return the height of a view whose resizable window is a little higher than the
+// work area.  The system limits the size, so it cannot be much more.
+static long
+largeHeight(PuglWorld* const world, const RECT area)
+{
+  PuglView* const view  = newView(world, 300, 200, true);
+  const Frame     frame = realizedFrame(view);
+  const long      frameHeight =
+    frame.window.bottom - frame.window.top - frame.client.bottom;
+
+  puglFreeView(view);
+  return area.bottom - area.top + 8 - frameHeight;
 }
 
 static void
@@ -122,15 +136,8 @@ testLargeWindow(PuglWorld* const world, const RECT area)
   assert(EqualRect(&frame.window, &area));
   puglFreeView(view);
 
-  // Except if its minimum size does not.  The system limits the size too, so
-  // the minimum is only a little larger than the work area.
-  view  = newView(world, 300, 200, true);
-  frame = realizedFrame(view);
-  const long frameHeight =
-    frame.window.bottom - frame.window.top - frame.client.bottom;
-  puglFreeView(view);
-
-  const long minHeight = area.bottom - area.top + 8 - frameHeight;
+  // Except if its minimum size does not
+  const long minHeight = largeHeight(world, area);
   view                 = newView(world, width, height, true);
   assert(!puglSetSizeHint(view, PUGL_MIN_SIZE, 300, (unsigned)minHeight));
   frame = realizedFrame(view);
@@ -138,6 +145,24 @@ testLargeWindow(PuglWorld* const world, const RECT area)
   assert(frame.window.right - frame.window.left == area.right - area.left);
   assert(frame.window.left == area.left && frame.window.top == area.top);
   puglFreeView(view);
+}
+
+// A window with an aspect ratio keeps its size, and its title bar is in reach
+static void
+testAspectRatio(PuglWorld* const world, const RECT area)
+{
+  const PuglSizeHint hints[] = {
+    PUGL_FIXED_ASPECT, PUGL_MIN_ASPECT, PUGL_MAX_ASPECT};
+  const long size = largeHeight(world, area);
+
+  for (size_t i = 0U; i < sizeof(hints) / sizeof(hints[0]); ++i) {
+    PuglView* const view = newView(world, size, size, true);
+    assert(!puglSetSizeHint(view, hints[i], 1, 1));
+    const Frame frame = realizedFrame(view);
+    assert(frame.size.width == size && frame.size.height == size);
+    assert(frame.window.top == area.top);
+    puglFreeView(view);
+  }
 }
 
 static void
@@ -209,6 +234,7 @@ main(void)
   const RECT area = workArea(NULL);
   testFittingWindow(world, area);
   testLargeWindow(world, area);
+  testAspectRatio(world, area);
   testChosenPosition(world, area);
   testTransientWindow(world, area);
   testEmbeddedView(world, area);

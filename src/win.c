@@ -1931,6 +1931,15 @@ hasInitialPosition(const PuglView* const view)
          puglIsValidPosition(defaultPos.x, defaultPos.y);
 }
 
+// Return true if the application asks for a range of aspect ratios
+static bool
+hasAspectHint(const PuglView* const view)
+{
+  return puglIsValidArea(view->sizeHints[PUGL_FIXED_ASPECT]) ||
+         puglIsValidArea(view->sizeHints[PUGL_MIN_ASPECT]) ||
+         puglIsValidArea(view->sizeHints[PUGL_MAX_ASPECT]);
+}
+
 // Bring a new top-level window with no chosen position into the work area
 static void
 fitInitialWindowRect(const PuglView* const view, RECT* const rect)
@@ -1949,8 +1958,9 @@ fitInitialWindowRect(const PuglView* const view, RECT* const rect)
   const RECT area   = info.rcWork;
   long       width  = rect->right - rect->left;
   long       height = rect->bottom - rect->top;
-  if (view->hints[PUGL_RESIZABLE]) {
-    // Shrink to the work area, but never below the minimum size of the view
+  if (view->hints[PUGL_RESIZABLE] && !hasAspectHint(view)) {
+    // Shrink to the work area, but never below the minimum size of the view.
+    // A window with an aspect ratio only moves, so it keeps the ratio.
     const PuglArea minSize = view->sizeHints[PUGL_MIN_SIZE];
     RECT           minRect = {0, 0, minSize.width, minSize.height};
     AdjustWindowRectEx(&minRect,
@@ -1959,7 +1969,7 @@ fitInitialWindowRect(const PuglView* const view, RECT* const rect)
                        puglWinGetWindowExFlags(view));
 
     width  = MAX(MIN(width, area.right - area.left),
-                MIN(width, minRect.right - minRect.left));
+                 MIN(width, minRect.right - minRect.left));
     height = MAX(MIN(height, area.bottom - area.top),
                  MIN(height, minRect.bottom - minRect.top));
   }
