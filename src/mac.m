@@ -620,10 +620,13 @@ dispatchCurrentChildViewConfiguration(PuglView* const view)
   puglview->hints[PUGL_REFRESH_RATE] = (int)rate;
   CGDisplayModeRelease(mode);
 
+  // The application may retire the view when a limit resizes the window
+  [self retain];
   puglReconfigure(puglview);
-  if (puglview->impl->window) {
+  if (puglview && puglview->impl->window) {
     [puglview->impl->window dispatchCurrentConfiguration];
   }
+  [self release];
 }
 
 /* NSDraggingDestination */
@@ -1706,7 +1709,14 @@ flagDiffers(const uint32_t lhs, const uint32_t rhs, const uint32_t mask)
 
 - (void)windowDidExitFullScreen:(NSNotification*)notification
 {
+  // The application may retire the view when it is configured
+  PuglWindow* const puglWindow = [window retain];
   [self endLiveResize:notification];
+  if (puglWindow->puglview) {
+    // Apply the limits that were set in full screen
+    puglApplySizeHint(puglWindow->puglview, PUGL_DEFAULT_SIZE);
+  }
+  [puglWindow release];
 }
 
 @end
@@ -1782,6 +1792,114 @@ puglInitViewInternals(PuglWorld* PUGL_UNUSED(world))
   return impl;
 }
 
+/// Return true if `a` is too small for the ratio, by a point in both directions
+static bool
+isBeyondAspect(const uint64_t a,
+               const uint64_t b,
+               const uint64_t aspectA,
+               const uint64_t aspectB,
+               const uint64_t point)
+{
+  return (a + point) * aspectB < b * aspectA &&
+         a * aspectB + point * aspectA < b * aspectA;
+}
+
+/// Return the nearest size to `size` that respects the limits of a view
+static PuglArea
+limitedSize(const PuglView* const view, const PuglArea size)
+{
+  const PuglArea minimum = view->sizeHints[PUGL_MIN_SIZE];
+  const PuglArea maximum = view->sizeHints[PUGL_MAX_SIZE];
+
+  // Size limits of an embedded view are advice for its host
+  if (view->parent ||
+      (!puglIsValidArea(minimum) && !puglIsValidArea(maximum))) {
+    return size;
+  }
+
+  unsigned width  = size.width;
+  unsigned height = size.height;
+  if (puglIsValidArea(maximum)) {
+    width  = MIN(width, maximum.width);
+    height = MIN(height, maximum.height);
+  }
+  width  = MAX(width, minimum.width);
+  height = MAX(height, minimum.height);
+
+  // Shrink to the aspect ratio, then grow along it if that is too small.
+  // A size within a point of the ratio is kept, since AppKit rounds frames to
+  // points, and changing it again after each configuration would never settle.
+  const PuglArea fixed = view->sizeHints[PUGL_FIXED_ASPECT];
+  const bool     isSet = puglIsValidArea(fixed);
+  const PuglArea least = isSet ? fixed : view->sizeHints[PUGL_MIN_ASPECT];
+  const PuglArea most  = isSet ? fixed : view->sizeHints[PUGL_MAX_ASPECT];
+  const unsigned point = (unsigned)ceil([viewScreen(view) backingScaleFactor]);
+  if (puglIsValidArea(least) &&
+      isBeyondAspect(width, height, least.width, least.height, point)) {
+    height = width * least.height / least.width;
+    if (height < minimum.height) {
+      height = minimum.height;
+      width  = height * least.width / least.height;
+    }
+  } else if (puglIsValidArea(most) &&
+             isBeyondAspect(height, width, most.height, most.width, point)) {
+    width = height * most.width / most.height;
+    if (width < minimum.width) {
+      width  = minimum.width;
+      height = width * most.height / most.width;
+    }
+  }
+
+  const PuglArea result = {(PuglSpan)MIN(MAX(width, 1U), (unsigned)INT16_MAX),
+                           (PuglSpan)MIN(MAX(height, 1U), (unsigned)INT16_MAX)};
+  return result;
+}
+
+/// Set the size limits of the window, and resize it if it is outside them
+static PuglStatus
+applySizeLimits(PuglView* const view)
+{
+  PuglWindow* const window  = view->impl->window;
+  const PuglArea    minimum = view->sizeHints[PUGL_MIN_SIZE];
+  const PuglArea    maximum = view->sizeHints[PUGL_MAX_SIZE];
+
+  if (puglIsValidArea(minimum)) {
+    const PuglArea area = limitedSize(view, minimum);
+    [window setContentMinSize:sizePoints(view, area.width, area.height)];
+  }
+
+  if (puglIsValidArea(maximum)) {
+    const PuglArea area = limitedSize(view, maximum);
+    [window setContentMaxSize:sizePoints(view, area.width, area.height)];
+  }
+
+  // The system owns the size in full screen, see windowDidExitFullScreen
+  if ([window styleMask] & NSWindowStyleMaskFullScreen) {
+    return PUGL_SUCCESS;
+  }
+
+  NSRect         contentPt = [window contentRectForFrameRect:[window frame]];
+  const NSRect   contentPx = nsRectFromPoints(view, contentPt);
+  const PuglArea size      = {(PuglSpan)contentPx.size.width,
+                              (PuglSpan)contentPx.size.height};
+  const PuglArea limited   = limitedSize(view, size);
+  if (limited.width == size.width && limited.height == size.height) {
+    return PUGL_SUCCESS;
+  }
+
+  // Resize the window, keeping its top left corner where it is
+  const NSSize limitedPt = sizePoints(view, limited.width, limited.height);
+  contentPt.origin.y += contentPt.size.height - limitedPt.height;
+  contentPt.size = limitedPt;
+
+  // The application may retire the view when it is configured
+  [window retain];
+  [window setFrame:[window frameRectForContentRect:contentPt] display:NO];
+  const PuglStatus st = [window dispatchCurrentConfiguration];
+  [window release];
+  return st;
+}
+
 PuglStatus
 puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
 {
@@ -1795,55 +1913,14 @@ puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
     return PUGL_SUCCESS;
   }
 
-  NSScreen* const screen      = viewScreen(view);
-  const double    scaleFactor = [screen backingScaleFactor];
-
   switch (hint) {
   case PUGL_DEFAULT_SIZE:
   case PUGL_CURRENT_SIZE:
     break;
 
   case PUGL_MIN_SIZE:
-    [view->impl->wrapperView
-      addConstraint:[NSLayoutConstraint
-                      constraintWithItem:view->impl->wrapperView
-                               attribute:NSLayoutAttributeWidth
-                               relatedBy:NSLayoutRelationGreaterThanOrEqual
-                                  toItem:nil
-                               attribute:NSLayoutAttributeNotAnAttribute
-                              multiplier:1.0
-                                constant:(area.width / scaleFactor)]];
-    [view->impl->wrapperView
-      addConstraint:[NSLayoutConstraint
-                      constraintWithItem:view->impl->wrapperView
-                               attribute:NSLayoutAttributeHeight
-                               relatedBy:NSLayoutRelationGreaterThanOrEqual
-                                  toItem:nil
-                               attribute:NSLayoutAttributeNotAnAttribute
-                              multiplier:1.0
-                                constant:(area.height / scaleFactor)]];
-    break;
-
   case PUGL_MAX_SIZE:
-    [view->impl->wrapperView
-      addConstraint:[NSLayoutConstraint
-                      constraintWithItem:view->impl->wrapperView
-                               attribute:NSLayoutAttributeWidth
-                               relatedBy:NSLayoutRelationLessThanOrEqual
-                                  toItem:nil
-                               attribute:NSLayoutAttributeNotAnAttribute
-                              multiplier:1.0
-                                constant:(area.width / scaleFactor)]];
-
-    [view->impl->wrapperView
-      addConstraint:[NSLayoutConstraint
-                      constraintWithItem:view->impl->wrapperView
-                               attribute:NSLayoutAttributeHeight
-                               relatedBy:NSLayoutRelationLessThanOrEqual
-                                  toItem:nil
-                               attribute:NSLayoutAttributeNotAnAttribute
-                              multiplier:1.0
-                                constant:(area.height / scaleFactor)]];
+    // Applied below, or by puglRealize() if the window doesn't exist yet
     break;
 
   case PUGL_FIXED_ASPECT:
@@ -1883,7 +1960,8 @@ puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
     break;
   }
 
-  return PUGL_SUCCESS;
+  // The limits of the window depend on its aspect ratio
+  return view->impl->window ? applySizeLimits(view) : PUGL_SUCCESS;
 }
 
 int
@@ -2048,6 +2126,7 @@ puglRealize(PuglView* view)
     puglSetTransientParent(view, view->transientParent);
 
     [window setContentView:impl->wrapperView];
+    applySizeLimits(view);
     [view->world->impl->app activateIgnoringOtherApps:YES];
     [window makeFirstResponder:impl->wrapperView];
     [window makeKeyAndOrderFront:window];
@@ -2614,21 +2693,24 @@ puglSetWindowSize(PuglView* const view,
                   const unsigned  width,
                   const unsigned  height)
 {
+  const PuglArea       area = {(PuglSpan)width, (PuglSpan)height};
+  const PuglArea       size = limitedSize(view, area);
   PuglInternals* const impl = view->impl;
 
   // Set wrapper view size
   const double scaleFactor = [viewScreen(view) backingScaleFactor];
-  const CGSize frameSizePt = {width / scaleFactor, height / scaleFactor};
+  const CGSize frameSizePt = {size.width / scaleFactor,
+                              size.height / scaleFactor};
   [impl->wrapperView setFrameSize:frameSizePt];
 
   // Set draw view size
-  const NSRect drawPx = NSMakeRect(0, 0, width, height);
+  const NSRect drawPx = NSMakeRect(0, 0, size.width, size.height);
   const NSRect drawPt = [impl->drawView convertRectFromBacking:drawPx];
   [impl->drawView setFrameSize:drawPt.size];
 
   if (impl->window) {
-    const NSRect framePx =
-      NSMakeRect(view->lastConfigure.x, view->lastConfigure.y, width, height);
+    const NSRect framePx = NSMakeRect(
+      view->lastConfigure.x, view->lastConfigure.y, size.width, size.height);
     const NSRect framePt  = nsRectToPoints(view, framePx);
     const NSRect screenPt = rectToScreen(viewScreen(view), framePt);
 
