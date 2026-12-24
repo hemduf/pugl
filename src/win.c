@@ -609,12 +609,12 @@ static uint32_t
 puglDecodeUTF16(const wchar_t* buf, const int len)
 {
   const uint32_t c0 = buf[0];
-  const uint32_t c1 = buf[0];
   if (c0 >= 0xD800U && c0 < 0xDC00U) {
     if (len < 2) {
       return 0xFFFD; // Surrogate, but length is only 1
     }
 
+    const uint32_t c1 = buf[1];
     if (c1 >= 0xDC00U && c1 <= 0xDFFFU) {
       return ((c0 & 0x03FFU) << 10U) + (c1 & 0x03FFU) + 0x10000U;
     }
@@ -675,8 +675,19 @@ initKeyEvent(PuglKeyEvent* event,
 static void
 initCharEvent(PuglEvent* event, PuglView* view, WPARAM wParam, LPARAM lParam)
 {
-  const wchar_t utf16[2] = {(wchar_t)(wParam & 0xFFFFU),
-                            (wchar_t)((wParam >> 16U) & 0xFFFFU)};
+  // Windows sends a message for each UTF-16 unit, so a character above U+FFFF
+  // arrives in two.  Keep the first half until the second one arrives, and
+  // ignore a half that arrives alone.
+  const wchar_t unit = (wchar_t)(wParam & 0xFFFFU);
+  const wchar_t high = view->impl->highSurrogate;
+
+  view->impl->highSurrogate = IS_HIGH_SURROGATE(unit) ? unit : L'\0';
+  if (IS_HIGH_SURROGATE(unit) || (IS_LOW_SURROGATE(unit) && !high)) {
+    return;
+  }
+
+  const bool    pair     = IS_LOW_SURROGATE(unit);
+  const wchar_t utf16[2] = {pair ? high : unit, pair ? unit : L'\0'};
 
   initKeyEvent(&event->key, view, true, wParam, lParam);
   event->type           = PUGL_TEXT;

@@ -225,6 +225,21 @@ if platform == 'win'
   )
 endif
 
+# Win32 regression for characters that arrive as a surrogate pair
+if platform == 'win'
+  test(
+    'win_text',
+    executable(
+      'test_win_text',
+      'test_win_text.c',
+      c_args: test_c_args + platform_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
+endif
+
 # Tests that need an OpenGL backend (on KMS, a display: see gl_suites)
 gl_suites = platform == 'kms' ? ['unit', 'display'] : 'unit'
 if opengl_dep.found()
