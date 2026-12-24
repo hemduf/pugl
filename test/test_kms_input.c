@@ -9,6 +9,10 @@
   view receives, with a French layout to check keymaps and dead keys.  Then it
   removes the devices while a modifier is held, which must release it.
 
+  When the platform is built without a keyboard (PUGL_TEST_KMS_KEYBOARD is 0),
+  the keyboard must be ignored instead: it isn't grabbed or kept open, its keys
+  send no events, and the mouse works as with a keyboard.
+
   Creating devices needs write access to /dev/uinput (usually only root), so
   the test is skipped without it.
 */
@@ -24,6 +28,7 @@
 #include <linux/uinput.h>
 
 #include <assert.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -34,6 +39,10 @@
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef PUGL_TEST_KMS_KEYBOARD
+#  define PUGL_TEST_KMS_KEYBOARD 1
+#endif
 
 #define MAX_EVENTS 64U
 
@@ -144,6 +153,8 @@ nextEvent(const PuglTest* const test, size_t* const index)
   return &test->events[(*index)++];
 }
 
+#if PUGL_TEST_KMS_KEYBOARD
+
 static void
 checkKey(const PuglEvent* const event,
          const PuglEventType    type,
@@ -225,6 +236,77 @@ testKeyboard(PuglTest* const test, const int fd, const bool compose)
   }
 }
 
+#else
+
+/// Return the number of files the process has open
+static unsigned
+countOpenFiles(void)
+{
+  DIR* const dir = opendir("/proc/self/fd");
+  assert(dir);
+
+  unsigned count = 0U;
+  for (const struct dirent* entry = readdir(dir); entry; entry = readdir(dir)) {
+    count += entry->d_name[0] != '.';
+  }
+
+  closedir(dir);
+  return count;
+}
+
+/// Open the event device node of a uinput device
+static int
+openEventNode(const int uinputFd)
+{
+  char sysname[64] = {0};
+  assert(ioctl(uinputFd, UI_GET_SYSNAME(sizeof(sysname)), sysname) >= 0);
+
+  char dirPath[128] = {0};
+  snprintf(dirPath, sizeof(dirPath), "/sys/devices/virtual/input/%s", sysname);
+  DIR* const dir = opendir(dirPath);
+  assert(dir);
+
+  int fd = -1;
+  for (const struct dirent* entry = readdir(dir); entry && fd < 0;
+       entry                      = readdir(dir)) {
+    if (!strncmp(entry->d_name, "event", 5U)) {
+      char path[300] = {0};
+      snprintf(path, sizeof(path), "/dev/input/%s", entry->d_name);
+      fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    }
+  }
+
+  closedir(dir);
+  assert(fd >= 0);
+  return fd;
+}
+
+/// Check that a keyboard is ignored by a platform built without keyboards
+static void
+testIgnoredKeyboard(PuglTest* const test, const int fd, const unsigned files)
+{
+  // Nothing is kept open for the keyboard
+  assert(countOpenFiles() == files + 1U); // Only the uinput device itself
+
+  // The keyboard isn't grabbed, so another program can take it
+  const int node = openEventNode(fd);
+  assert(!ioctl(node, EVIOCGRAB, (void*)(uintptr_t)1U));
+  assert(!ioctl(node, EVIOCGRAB, (void*)(uintptr_t)0U));
+  close(node);
+
+  // Its keys send nothing
+  tapKey(fd, KEY_Q);
+  emit(fd, EV_KEY, KEY_LEFTSHIFT, 1);
+  report(fd);
+  tapKey(fd, KEY_F5);
+  emit(fd, EV_KEY, KEY_LEFTSHIFT, 0);
+  report(fd);
+  settle(test);
+  assert(test->numEvents == 0U);
+}
+
+#endif
+
 static void
 testMouse(PuglTest* const test, const int fd)
 {
@@ -295,6 +377,7 @@ main(void)
   assert(!puglShow(test.view, PUGL_SHOW_RAISE));
   settle(&test);
 
+#if PUGL_TEST_KMS_KEYBOARD
   const int keyboard = createDevice("Pugl Test Keyboard", true);
   const int mouse    = createDevice("Pugl Test Mouse", false);
   assert(keyboard >= 0 && mouse >= 0);
@@ -321,6 +404,37 @@ main(void)
   assert(test.numEvents == 1U);
   assert(test.events[0].type == PUGL_MOTION);
   assert(!test.events[0].motion.state);
+#else
+  // The keyboard alone first, to see that nothing is opened for it
+  const unsigned        files    = countOpenFiles();
+  const int             keyboard = createDevice("Pugl Test Keyboard", true);
+  const struct timespec delay    = {0, 200000000L};
+  assert(keyboard >= 0);
+  nanosleep(&delay, NULL); // Let udev settle the device nodes
+  settle(&test);
+  testIgnoredKeyboard(&test, keyboard, files);
+
+  // The mouse works as with a keyboard, without any modifiers from it
+  const int mouse = createDevice("Pugl Test Mouse", false);
+  assert(mouse >= 0);
+  nanosleep(&delay, NULL);
+  settle(&test);
+  emit(keyboard, EV_KEY, KEY_LEFTSHIFT, 1);
+  report(keyboard);
+  testMouse(&test, mouse);
+  for (size_t i = 0U; i < test.numEvents; ++i) {
+    assert(test.events[i].type != PUGL_MOTION || !test.events[i].motion.state);
+  }
+  emit(keyboard, EV_KEY, KEY_LEFTSHIFT, 0);
+  report(keyboard);
+
+  // Removing the keyboard changes nothing
+  ioctl(keyboard, UI_DEV_DESTROY);
+  close(keyboard);
+  settle(&test);
+  assert(test.numEvents == 0U);
+  assert(countOpenFiles() == files + 2U); // The mouse, here and in Pugl
+#endif
 
   // Removing the last mouse takes the pointer out of the view
   ioctl(mouse, UI_DEV_DESTROY);

@@ -41,6 +41,12 @@ PUGL_BEGIN_DECLS
    the display doesn't receive their input as well.  The mouse cursor is shown
    on a hardware plane, when the display has one that is free.
 
+   Keyboards need xkbcommon.  In a build without it (the `xkbcommon` option
+   disabled, or `src/kms_keyboard_none.c` compiled instead of
+   `src/kms_keyboard.c`), keyboards are ignored: they aren't grabbed, their
+   keys send no events, and there are no modifiers.  Touch screens and mice
+   work as usual.
+
    In a headless world, views keep the size they are given, nothing is shown,
    and only the stub backend can draw.
 

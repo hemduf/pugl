@@ -22,11 +22,9 @@
 /// Maximum number of planes considered for the cursor
 #define PUGL_KMS_MAX_CURSOR_PLANES 8U
 
-struct xkb_compose_state;
-struct xkb_compose_table;
-struct xkb_context;
-struct xkb_keymap;
-struct xkb_state;
+/// Number of `unsigned long` needed for a bit array of `n` bits
+#define PUGL_KMS_LONGS(n) \
+  (((n) + (8U * sizeof(unsigned long)) - 1U) / (8U * sizeof(unsigned long)))
 
 /// Kind of file descriptor watched by the world's epoll instance
 typedef enum {
@@ -83,23 +81,8 @@ typedef struct {
   int wheelY;
 } PuglKmsInput;
 
-/// Keyboard state shared by all keyboards (like a seat)
-typedef struct {
-  struct xkb_context*       context;
-  struct xkb_keymap*        keymap;
-  struct xkb_state*         state;     ///< Full state, for text
-  struct xkb_state*         baseState; ///< Without Shift/Lock/Control, for keys
-  struct xkb_compose_table* composeTable;
-  struct xkb_compose_state* compose;
-  uint32_t                  shift; ///< Modifier indices
-  uint32_t                  lock;
-  uint32_t                  control;
-  uint32_t                  alt;
-  uint32_t                  num;
-  uint32_t                  super;
-  unsigned                  leds;   ///< Bitwise OR of (1 << LED_*) shown
-  bool                      failed; ///< No keymap could be loaded
-} PuglKmsKeyboard;
+/// Keyboard state shared by all keyboards (defined by the keyboard source)
+typedef struct PuglKmsKeyboardImpl PuglKmsKeyboard;
 
 /// Properties of a plane that are set in atomic commits
 typedef enum {
@@ -307,15 +290,15 @@ struct PuglWorldInternalsImpl {
   bool                     commitPending; ///< Waiting for a flip event
 
   // Input
-  PuglKmsSource   hotplug;
-  PuglKmsInput**  inputs;
-  size_t          numInputs;
-  size_t          numMice;
-  PuglKmsKeyboard keyboard;
-  PuglKmsCursor   cursor;
-  PuglView*       pointerView; ///< View the mouse pointer is in
-  double          pointerX;    ///< Logical position of the mouse pointer
-  double          pointerY;    ///< Logical position of the mouse pointer
+  PuglKmsSource    hotplug;
+  PuglKmsInput**   inputs;
+  size_t           numInputs;
+  size_t           numMice;
+  PuglKmsKeyboard* keyboard; ///< Null until the first keyboard is found
+  PuglKmsCursor    cursor;
+  PuglView*        pointerView; ///< View the mouse pointer is in
+  double           pointerX;    ///< Logical position of the mouse pointer
+  double           pointerY;    ///< Logical position of the mouse pointer
 
   // Timers
   PuglKmsTimer** timers;
@@ -435,6 +418,39 @@ puglKmsHandleInput(PuglWorld* world, PuglKmsSource* source);
 /// Cancel touches and release the pointer when the active view changes
 void
 puglKmsLeaveView(PuglWorld* world, PuglView* view);
+
+/// Return the view that receives input, if it is ready for events
+PuglView*
+puglKmsInputView(const PuglWorld* world);
+
+/// Return true if an evdev key code is a keyboard key, not a button
+bool
+puglKmsIsKeyboardKey(unsigned code);
+
+/*
+  Keyboard, in kms_keyboard.c with xkbcommon, or in kms_keyboard_none.c,
+  which ignores keyboards, in a build without it.
+*/
+
+/// Load the keymap, once, and return false if keyboards can't be used
+bool
+puglKmsInitKeyboard(PuglWorld* world);
+
+/// Free the keyboard state
+void
+puglKmsFreeKeyboard(PuglWorld* world);
+
+/// Return the current keyboard modifiers
+PuglMods
+puglKmsKeyboardMods(const PuglWorld* world);
+
+/// Rebuild the keyboard state from the keys that are down on all keyboards
+void
+puglKmsResetKeyboard(PuglWorld* world);
+
+/// Handle a key event (value 0 for release, 1 for press, and 2 for repeat)
+void
+puglKmsHandleKey(PuglWorld* world, unsigned code, int value, double time);
 
 /// Find the planes to show the cursor on (does nothing if unsupported)
 void

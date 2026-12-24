@@ -119,13 +119,16 @@ if platform == 'kms'
     executable(
       'test_kms_input',
       'test_kms_input.c',
-      c_args: test_c_args,
+      c_args: test_c_args + [
+        '-DPUGL_TEST_KMS_KEYBOARD=@0@'.format(kms_keyboard ? 1 : 0),
+      ],
       dependencies: [pugl_dep, pugl_stub_dep],
       implicit_include_directories: false,
     ),
     is_parallel: false,
     suite: 'unit',
   )
+
 endif
 
 # MacOS native drag-and-drop destination regression
