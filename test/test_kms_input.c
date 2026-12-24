@@ -146,6 +146,21 @@ settle(PuglTest* const test)
   }
 }
 
+/// Check the number of events received, and show them if it is wrong
+static void
+checkCount(const PuglTest* const test, const size_t expected)
+{
+  if (test->numEvents != expected) {
+    fprintf(stderr, "Expected %zu events, received:", expected);
+    for (size_t i = 0U; i < test->numEvents; ++i) {
+      fprintf(stderr, " %d", (int)test->events[i].type);
+    }
+    fprintf(stderr, "\n");
+  }
+
+  assert(test->numEvents == expected);
+}
+
 static const PuglEvent*
 nextEvent(const PuglTest* const test, size_t* const index)
 {
@@ -401,7 +416,7 @@ main(void)
   emit(mouse, EV_REL, REL_X, 1);
   report(mouse);
   settle(&test);
-  assert(test.numEvents == 1U);
+  checkCount(&test, 1U);
   assert(test.events[0].type == PUGL_MOTION);
   assert(!test.events[0].motion.state);
 #else
@@ -440,7 +455,7 @@ main(void)
   ioctl(mouse, UI_DEV_DESTROY);
   close(mouse);
   settle(&test);
-  assert(test.numEvents == 1U);
+  checkCount(&test, 1U);
   assert(test.events[0].type == PUGL_POINTER_OUT);
 
   puglFreeView(test.view);
