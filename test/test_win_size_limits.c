@@ -33,7 +33,7 @@ newView(PuglWorld* const world, const HWND parent)
   assert(!puglSetEventFunc(view, onEvent));
   assert(!puglSetViewHint(view, PUGL_RESIZABLE, true));
   assert(!puglSetPositionHint(view, PUGL_DEFAULT_POSITION, 40, 40));
-  assert(!puglSetSizeHint(view, PUGL_DEFAULT_SIZE, 300, 200));
+  assert(!puglSetSizeHint(view, PUGL_DEFAULT_SIZE, 480, 320));
   if (parent) {
     assert(!puglSetParent(view, (PuglNativeView)parent));
   }
@@ -66,11 +66,11 @@ testTopLevel(PuglWorld* const world)
   static const UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
 
   PuglView* const view = newView(world, NULL);
-  assert(!puglSetSizeHint(view, PUGL_MIN_SIZE, 260, 150));
+  assert(!puglSetSizeHint(view, PUGL_MIN_SIZE, 440, 240));
   assert(!puglRealize(view));
   const HWND hwnd = (HWND)puglGetNativeView(view);
   assert(hwnd);
-  checkContent(hwnd, 300, 200);
+  checkContent(hwnd, 480, 320);
 
   // Without a maximum size, the limit of the system stays
   assert(sizeLimits(hwnd).ptMaxTrackSize.x == 7777);
@@ -78,18 +78,18 @@ testTopLevel(PuglWorld* const world)
 
   // The smallest window has the minimum content, in each direction
   assert(SetWindowPos(hwnd, NULL, 0, 0, 10, 10, flags));
-  checkContent(hwnd, 260, 150);
+  checkContent(hwnd, 440, 240);
 
   // The largest window has the maximum content
-  assert(!puglSetSizeHint(view, PUGL_MAX_SIZE, 420, 280));
-  assert(SetWindowPos(hwnd, NULL, 0, 0, 700, 600, flags));
-  checkContent(hwnd, 420, 280);
+  assert(!puglSetSizeHint(view, PUGL_MAX_SIZE, 640, 480));
+  assert(SetWindowPos(hwnd, NULL, 0, 0, 900, 800, flags));
+  checkContent(hwnd, 640, 480);
 
   // A size that the application asks for has the same limits
   assert(!puglSetSizeHint(view, PUGL_CURRENT_SIZE, 100, 100));
-  checkContent(hwnd, 260, 150);
-  assert(!puglSetSizeHint(view, PUGL_CURRENT_SIZE, 261, 279));
-  checkContent(hwnd, 261, 279);
+  checkContent(hwnd, 440, 240);
+  assert(!puglSetSizeHint(view, PUGL_CURRENT_SIZE, 441, 479));
+  checkContent(hwnd, 441, 479);
 
   puglFreeView(view);
 }
@@ -113,12 +113,12 @@ testChild(PuglWorld* const world)
 
   // A child has no frame
   PuglView* const view = newView(world, parent);
-  assert(!puglSetSizeHint(view, PUGL_MIN_SIZE, 260, 150));
-  assert(!puglSetSizeHint(view, PUGL_MAX_SIZE, 420, 280));
+  assert(!puglSetSizeHint(view, PUGL_MIN_SIZE, 440, 240));
+  assert(!puglSetSizeHint(view, PUGL_MAX_SIZE, 640, 480));
   assert(!puglRealize(view));
   const MINMAXINFO info = sizeLimits((HWND)puglGetNativeView(view));
-  assert(info.ptMinTrackSize.x == 260 && info.ptMinTrackSize.y == 150);
-  assert(info.ptMaxTrackSize.x == 420 && info.ptMaxTrackSize.y == 280);
+  assert(info.ptMinTrackSize.x == 440 && info.ptMinTrackSize.y == 240);
+  assert(info.ptMaxTrackSize.x == 640 && info.ptMaxTrackSize.y == 480);
 
   puglFreeView(view);
   assert(DestroyWindow(parent));
