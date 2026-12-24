@@ -126,6 +126,7 @@ jobs:
         # Virtual devices need uinput, which only root can use
         run: |
           sudo modprobe uinput || true
+          cat /proc/bus/input/devices
           sudo build/test/test_kms_input
 
   macos:
