@@ -823,16 +823,24 @@ getModifiers(const NSEvent* const ev)
 }
 
 /// Return the characters of a key as if no modifier was pressed.
-/// AppKit keeps Shift applied in charactersIgnoringModifiers.
+/// AppKit keeps Shift applied in charactersIgnoringModifiers, so read them from
+/// a copy of the event without Shift.  Unlike charactersByApplyingModifiers,
+/// this gives what a press without Shift gives for dead and function keys too.
 static NSString*
 unmodifiedCharacters(NSEvent* const ev)
 {
   if ([ev modifierFlags] & NSEventModifierFlagShift) {
-    if (@available(macOS 10.15, *)) {
-      NSString* const chars =
-        [ev charactersByApplyingModifiers:(NSEventModifierFlags)0U];
-      if ([chars length]) {
-        return chars;
+    const CGEventRef source = [ev CGEvent];
+    const CGEventRef copy   = source ? CGEventCreateCopy(source) : NULL;
+    if (copy) {
+      CGEventSetFlags(
+        copy,
+        (CGEventFlags)((uint64_t)CGEventGetFlags(copy) &
+                       ~(uint64_t)kCGEventFlagMaskShift));
+      NSEvent* const plain = [NSEvent eventWithCGEvent:copy];
+      CFRelease(copy);
+      if (plain) {
+        return [plain charactersIgnoringModifiers];
       }
     }
   }

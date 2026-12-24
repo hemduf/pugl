@@ -307,35 +307,26 @@ testKeypadText(PuglWorld* const world, NSView* const parent)
   puglFreeView(state.view);
 }
 
+// An event as the system makes it, so AppKit gives its characters from the
+// current layout, whatever it is.  It is never posted.
 static NSEvent*
-layoutEvent(NSWindow* const            window,
-            const NSEventType          type,
+layoutEvent(const NSEventType          type,
             const NSEventModifierFlags modifiers,
             const unsigned short       keyCode)
 {
-  NSEvent* const plain = [NSEvent keyEventWithType:type
-                                          location:NSZeroPoint
-                                     modifierFlags:0U
-                                         timestamp:4.0
-                                      windowNumber:[window windowNumber]
-                                           context:nil
-                                        characters:@"a"
-                       charactersIgnoringModifiers:@"a"
-                                         isARepeat:NO
-                                           keyCode:keyCode];
+  const CGEventRef source =
+    CGEventCreateKeyboardEvent(NULL, keyCode, type == NSEventTypeKeyDown);
+  CHECK(source);
 
-  // The characters that the current layout gives, whatever it is
-  NSString* const chars = [plain charactersByApplyingModifiers:modifiers];
-  return [NSEvent keyEventWithType:type
-                          location:NSZeroPoint
-                     modifierFlags:modifiers
-                         timestamp:4.0
-                      windowNumber:[window windowNumber]
-                           context:nil
-                        characters:chars
-       charactersIgnoringModifiers:chars
-                         isARepeat:NO
-                           keyCode:keyCode];
+  const CGEventFlags keyFlags =
+    CGEventGetFlags(source) &
+    (kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad);
+  CGEventSetFlags(source, keyFlags | (CGEventFlags)modifiers);
+
+  NSEvent* const event = [NSEvent eventWithCGEvent:source];
+  CFRelease(source);
+  CHECK(event);
+  return event;
 }
 
 // The key is the unshifted character, so it is the same with and without Shift,
@@ -343,35 +334,31 @@ layoutEvent(NSWindow* const            window,
 static void
 testShiftedKeys(PuglWorld* const world, NSView* const parent)
 {
-  TestState       state      = {0};
-  NSView* const   native     = newEmbeddedView(world, parent, &state);
-  NSWindow* const window     = [parent window];
-  unsigned        nDifferent = 0U;
+  TestState     state      = {0};
+  NSView* const native     = newEmbeddedView(world, parent, &state);
+  unsigned      nDifferent = 0U;
 
-  // Every key of the main block, from A to the grave accent, except Return
-  for (unsigned short code = 0U; code <= 0x32U; ++code) {
-    if (code == 0x24U || code == 0x34U) {
+  // Every key except the modifiers, with the dead keys and the function keys
+  for (unsigned short code = 0U; code <= 0x7FU; ++code) {
+    if (code >= 0x36U && code <= 0x3FU) {
       continue;
     }
 
-    NSEvent* const plain = layoutEvent(window, NSEventTypeKeyDown, 0U, code);
+    NSEvent* const plain = layoutEvent(NSEventTypeKeyDown, 0U, code);
     NSEvent* const shifted =
-      layoutEvent(window, NSEventTypeKeyDown, NSEventModifierFlagShift, code);
-    if (![[plain characters] length] || ![[shifted characters] length]) {
-      continue; // Dead key
-    }
+      layoutEvent(NSEventTypeKeyDown, NSEventModifierFlagShift, code);
 
     [native keyDown:plain];
     const uint32_t key = state.lastKey.key;
-    CHECK(key);
+    CHECK(!key == ![[plain charactersIgnoringModifiers] length]);
 
     [native keyDown:shifted];
     CHECK(state.lastKey.key == key);
     CHECK(state.lastKey.state & PUGL_MOD_SHIFT);
-    [native keyUp:layoutEvent(window, NSEventTypeKeyUp, 0U, code)];
+    [native keyUp:layoutEvent(NSEventTypeKeyUp, 0U, code)];
     CHECK(state.lastKey.key == key);
-    [native keyUp:layoutEvent(
-                    window, NSEventTypeKeyUp, NSEventModifierFlagShift, code)];
+    [native
+      keyUp:layoutEvent(NSEventTypeKeyUp, NSEventModifierFlagShift, code)];
     CHECK(state.lastKey.key == key);
 
     nDifferent += ![[[plain characters] lowercaseString]
