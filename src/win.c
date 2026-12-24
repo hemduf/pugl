@@ -782,9 +782,9 @@ handleDropFiles(PuglView* const view, const HDROP drop, PuglEvent* const event)
           continue;
         }
 
-        const size_t uriLen  = (size_t)utf8Len - 1U;
-        char* const  resized = (char*)realloc(
-          impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
+        const size_t uriLen = (size_t)utf8Len - 1U;
+        char* const  resized =
+          (char*)realloc(impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
         if (!resized) {
           continue;
         }
@@ -796,9 +796,9 @@ handleDropFiles(PuglView* const view, const HDROP drop, PuglEvent* const event)
           continue;
         }
 #else
-        const size_t uriLen  = (size_t)urlLen;
-        char* const  resized = (char*)realloc(
-          impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
+        const size_t uriLen = (size_t)urlLen;
+        char* const  resized =
+          (char*)realloc(impl->droppedUris, impl->droppedUrisLen + uriLen + 2U);
         if (!resized) {
           continue;
         }
@@ -1210,7 +1210,6 @@ puglIsTextInputActive(const PuglView* view)
   (void)view;
   return false;
 }
-
 
 static bool
 styleIsMaximized(const PuglViewStyleFlags flags)
@@ -1699,7 +1698,7 @@ puglRejectOffer(PuglView* const                 view,
                 const int                       regionX,
                 const int                       regionY,
                 const unsigned                  regionWidth,
-                const unsigned regionHeight)
+                const unsigned                  regionHeight)
 {
   (void)regionX;
   (void)regionY;
@@ -1796,33 +1795,40 @@ puglSetClipboard(PuglView* const     view,
     return PUGL_UNSUPPORTED;
   }
 
-  if (!OpenClipboard(impl->hwnd)) {
-    return PUGL_UNKNOWN_ERROR;
-  }
-
   // Measure string and allocate global memory for clipboard
   const char* str   = (const char*)impl->clipboard.data;
   const int   wsize = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
   HGLOBAL     mem = GlobalAlloc(GMEM_MOVEABLE, (size_t)wsize * sizeof(wchar_t));
   if (!mem) {
-    CloseClipboard();
-    return PUGL_UNKNOWN_ERROR;
+    return PUGL_NO_MEMORY;
   }
 
   // Lock global memory
   wchar_t* wstr = (wchar_t*)GlobalLock(mem);
   if (!wstr) {
     GlobalFree(mem);
-    CloseClipboard();
     return PUGL_UNKNOWN_ERROR;
   }
 
-  // Convert string into global memory and set it as clipboard data
-  MultiByteToWideChar(CP_UTF8, 0, str, (int)len, wstr, wsize);
+  // Convert string into global memory, with its terminator
+  MultiByteToWideChar(CP_UTF8, 0, str, -1, wstr, wsize);
   GlobalUnlock(mem);
-  SetClipboardData(CF_UNICODETEXT, mem);
-  CloseClipboard();
-  return PUGL_SUCCESS;
+
+  // Replace everything on the clipboard, including the formats we don't set
+  st = PUGL_UNKNOWN_ERROR;
+  if (OpenClipboard(impl->hwnd)) {
+    if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem)) {
+      mem = NULL; // Now owned by the system
+      st  = PUGL_SUCCESS;
+    }
+    CloseClipboard();
+  }
+
+  if (mem) {
+    GlobalFree(mem);
+  }
+
+  return st;
 }
 
 PuglStatus
