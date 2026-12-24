@@ -868,6 +868,30 @@ handleDropFiles(PuglView* const view, const HDROP drop, PuglEvent* const event)
   }
 }
 
+static RECT
+adjustedWindowRect(PuglView* const view,
+                   const long      x,
+                   const long      y,
+                   const long      width,
+                   const long      height)
+{
+  const unsigned flags   = puglWinGetWindowFlags(view);
+  const unsigned exFlags = puglWinGetWindowExFlags(view);
+
+  RECT rect = {x, y, x + width, y + height};
+  AdjustWindowRectEx(&rect, flags, FALSE, exFlags);
+  return rect;
+}
+
+// Return the size of a window whose content has the given size
+static POINT
+windowTrackSize(PuglView* const view, const PuglArea size)
+{
+  const RECT  rect  = adjustedWindowRect(view, 0, 0, size.width, size.height);
+  const POINT track = {rect.right - rect.left, rect.bottom - rect.top};
+  return track;
+}
+
 static void
 constrainAspect(const PuglView* const view,
                 RECT* const           size,
@@ -1057,12 +1081,11 @@ handleMessage(PuglView* view, UINT message, WPARAM wParam, LPARAM lParam)
     puglDispatchSimpleEvent(view, PUGL_LOOP_LEAVE);
     break;
   case WM_GETMINMAXINFO:
-    mmi                   = (MINMAXINFO*)lParam;
-    mmi->ptMinTrackSize.x = view->sizeHints[PUGL_MIN_SIZE].width;
-    mmi->ptMinTrackSize.y = view->sizeHints[PUGL_MIN_SIZE].height;
+    mmi                 = (MINMAXINFO*)lParam;
+    mmi->ptMinTrackSize = windowTrackSize(view, view->sizeHints[PUGL_MIN_SIZE]);
     if (puglIsValidArea(view->sizeHints[PUGL_MAX_SIZE])) {
-      mmi->ptMaxTrackSize.x = view->sizeHints[PUGL_MAX_SIZE].width;
-      mmi->ptMaxTrackSize.y = view->sizeHints[PUGL_MAX_SIZE].height;
+      mmi->ptMaxTrackSize =
+        windowTrackSize(view, view->sizeHints[PUGL_MAX_SIZE]);
     }
     break;
   case WM_PAINT:
@@ -1541,21 +1564,6 @@ puglApplyViewString(PuglView* const      view,
   }
 
   return st;
-}
-
-static RECT
-adjustedWindowRect(PuglView* const view,
-                   const long      x,
-                   const long      y,
-                   const long      width,
-                   const long      height)
-{
-  const unsigned flags   = puglWinGetWindowFlags(view);
-  const unsigned exFlags = puglWinGetWindowExFlags(view);
-
-  RECT rect = {x, y, x + width, y + height};
-  AdjustWindowRectEx(&rect, flags, FALSE, exFlags);
-  return rect;
 }
 
 double
