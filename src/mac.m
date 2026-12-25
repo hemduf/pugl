@@ -1804,6 +1804,46 @@ isBeyondAspect(const uint64_t a,
          a * aspectB + point * aspectA < b * aspectA;
 }
 
+/// Convert a size to another scale factor, minimum down and maximum up
+static PuglArea
+rescaledLimit(const PuglArea size, const double ratio, const bool isMaximum)
+{
+  const double width  = size.width * ratio;
+  const double height = size.height * ratio;
+  const double w      = isMaximum ? ceil(width) : floor(width);
+  const double h      = isMaximum ? ceil(height) : floor(height);
+
+  const PuglArea result = {(PuglSpan)MIN(MAX(w, 1.0), (double)INT16_MAX),
+                           (PuglSpan)MIN(MAX(h, 1.0), (double)INT16_MAX)};
+  return result;
+}
+
+/// Convert the size limits of a window that has moved to another scale factor
+static void
+updateLimitScales(PuglView* const view)
+{
+  PuglInternals* const impl  = view->impl;
+  const double         scale = [viewScreen(view) backingScaleFactor];
+  if (!impl->window || scale <= 0.0) {
+    return; // There is no window, or it is on no screen
+  }
+
+  PuglArea* const minimum = &view->sizeHints[PUGL_MIN_SIZE];
+  PuglArea* const maximum = &view->sizeHints[PUGL_MAX_SIZE];
+  if (impl->minSizeScale > 0.0 && fabs(impl->minSizeScale - scale) > 1e-9 &&
+      puglIsValidArea(*minimum)) {
+    *minimum = rescaledLimit(*minimum, scale / impl->minSizeScale, false);
+  }
+
+  if (impl->maxSizeScale > 0.0 && fabs(impl->maxSizeScale - scale) > 1e-9 &&
+      puglIsValidArea(*maximum)) {
+    *maximum = rescaledLimit(*maximum, scale / impl->maxSizeScale, true);
+  }
+
+  impl->minSizeScale = scale;
+  impl->maxSizeScale = scale;
+}
+
 /// Return the nearest size to `size` that respects the limits of a view
 static PuglArea
 limitedSize(const PuglView* const view, const PuglArea size)
@@ -1859,6 +1899,12 @@ limitedSize(const PuglView* const view, const PuglArea size)
 static PuglStatus
 applySizeLimits(PuglView* const view)
 {
+  if ([viewScreen(view) backingScaleFactor] <= 0.0) {
+    return PUGL_SUCCESS; // Applied when the window is on a screen again
+  }
+
+  updateLimitScales(view);
+
   PuglWindow* const window  = view->impl->window;
   const PuglArea    minimum = view->sizeHints[PUGL_MIN_SIZE];
   const PuglArea    maximum = view->sizeHints[PUGL_MAX_SIZE];
@@ -1900,8 +1946,8 @@ applySizeLimits(PuglView* const view)
   return st;
 }
 
-PuglStatus
-puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
+static PuglStatus
+applySizeHint(PuglView* const view, const PuglSizeHint hint)
 {
   const PuglArea area = view->sizeHints[hint];
   if (!puglIsValidArea(area)) {
@@ -1962,6 +2008,20 @@ puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
 
   // The limits of the window depend on its aspect ratio
   return view->impl->window ? applySizeLimits(view) : PUGL_SUCCESS;
+}
+
+PuglStatus
+puglApplySizeHint(PuglView* const view, const PuglSizeHint hint)
+{
+  // A limit set by the application is for the scale factor of the window now,
+  // or for the one that the window will have if it doesn't exist yet
+  if (hint == PUGL_MIN_SIZE) {
+    view->impl->minSizeScale = 0.0;
+  } else if (hint == PUGL_MAX_SIZE) {
+    view->impl->maxSizeScale = 0.0;
+  }
+
+  return applySizeHint(view, hint);
 }
 
 int
@@ -2232,7 +2292,7 @@ puglReconfigure(PuglView* const view)
   }
 
   for (unsigned i = 0U; i < PUGL_NUM_SIZE_HINTS; ++i) {
-    puglApplySizeHint(view, (PuglSizeHint)i);
+    applySizeHint(view, (PuglSizeHint)i);
   }
 
   return PUGL_SUCCESS;
@@ -2693,6 +2753,8 @@ puglSetWindowSize(PuglView* const view,
                   const unsigned  width,
                   const unsigned  height)
 {
+  updateLimitScales(view);
+
   const PuglArea       area = {(PuglSpan)width, (PuglSpan)height};
   const PuglArea       size = limitedSize(view, area);
   PuglInternals* const impl = view->impl;

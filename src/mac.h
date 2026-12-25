@@ -51,6 +51,8 @@ struct PuglInternalsImpl {
   NSMutableArray*  registeredDropTypes;
   uint32_t         mods;
   bool             mouseTracked;
+  double           minSizeScale; ///< Scale factor of PUGL_MIN_SIZE, or zero
+  double           maxSizeScale; ///< Scale factor of PUGL_MAX_SIZE, or zero
 };
 
 #endif // PUGL_SRC_MAC_H
