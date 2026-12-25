@@ -267,6 +267,21 @@ if platform == 'win'
   )
 endif
 
+# Win32 test of the scale factor of a program without a manifest
+if platform == 'win'
+  test(
+    'win_scale_factor',
+    executable(
+      'test_win_scale_factor',
+      'test_win_scale_factor.c',
+      c_args: test_c_args + platform_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
+endif
+
 # Win32 regression for characters that arrive as a surrogate pair
 if platform == 'win'
   test(

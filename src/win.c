@@ -55,8 +55,7 @@
 // NOLINTBEGIN(misc-misplaced-const,performance-no-int-to-ptr)
 
 typedef BOOL(WINAPI* PFN_SetProcessDPIAware)(void);
-typedef HRESULT(WINAPI* PFN_GetProcessDpiAwareness)(HANDLE, DWORD*);
-typedef HRESULT(WINAPI* PFN_GetScaleFactorForMonitor)(HMONITOR, DWORD*);
+typedef HRESULT(WINAPI* PFN_GetDpiForMonitor)(HMONITOR, int, UINT*, UINT*);
 
 LRESULT CALLBACK
 wndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -224,32 +223,36 @@ puglWinGetRefreshRate(const HMONITOR monitor)
   return (int)devMode.dmDisplayFrequency;
 }
 
+/* Return the scale factor of a monitor, as this process sees it.
+
+   This uses GetDpiForMonitor(), and not GetScaleFactorForMonitor(), which
+   returns 100% on every monitor unless the manifest of the program declares
+   support for Windows 10.
+*/
 static double
 puglWinGetScaleFactor(const HMONITOR monitor)
 {
+  static const int  effectiveDpi = 0; // MDT_EFFECTIVE_DPI
+  static const UINT defaultDpi   = 96U;
+
   const HMODULE shcore =
     LoadLibraryEx(TEXT("Shcore.dll"), NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!shcore) {
     return 1.0;
   }
 
-  const PFN_GetProcessDpiAwareness GetProcessDpiAwareness =
-    (PFN_GetProcessDpiAwareness)GetProcAddress(shcore,
-                                               "GetProcessDpiAwareness");
+  const PFN_GetDpiForMonitor GetDpiForMonitor =
+    (PFN_GetDpiForMonitor)GetProcAddress(shcore, "GetDpiForMonitor");
 
-  const PFN_GetScaleFactorForMonitor GetScaleFactorForMonitor =
-    (PFN_GetScaleFactorForMonitor)GetProcAddress(shcore,
-                                                 "GetScaleFactorForMonitor");
-
-  DWORD dpiAware    = 0;
-  DWORD scaleFactor = 100;
-  if (GetProcessDpiAwareness && GetScaleFactorForMonitor &&
-      GetProcessDpiAwareness(NULL, &dpiAware) == S_OK && dpiAware) {
-    GetScaleFactorForMonitor(monitor, &scaleFactor);
+  UINT dpiX = defaultDpi;
+  UINT dpiY = defaultDpi;
+  if (!GetDpiForMonitor ||
+      GetDpiForMonitor(monitor, effectiveDpi, &dpiX, &dpiY) != S_OK || !dpiX) {
+    dpiX = defaultDpi;
   }
 
   FreeLibrary(shcore);
-  return (double)scaleFactor / 100.0;
+  return (double)dpiX / (double)defaultDpi;
 }
 
 static void
