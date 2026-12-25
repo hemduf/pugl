@@ -1088,6 +1088,19 @@ puglGetNativeWorld(PuglWorld* world)
   return world && world->impl ? world->impl->screen : NULL;
 }
 
+uint32_t
+puglGetKeyCharacter(PuglWorld* const world,
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  (void)world;
+  (void)keycode;
+  (void)mods;
+
+  // The platform only gives the characters of the keys that are pressed
+  return 0U;
+}
+
 double
 puglGetWorldScaleFactor(const PuglWorld* const world,
                         const PuglNativeView   parent,

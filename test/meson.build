@@ -99,6 +99,18 @@ endforeach
 # X11 clipboard regression that requires a fresh selection owner state
 if platform == 'x11'
   test(
+    'x11_key_character',
+    executable(
+      'test_x11_key_character',
+      'test_x11_key_character.c',
+      c_args: test_c_args,
+      dependencies: [pugl_dep, puglutil_dep, x11_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
+
+  test(
     'x11_empty_clipboard',
     executable(
       'test_x11_empty_clipboard',
@@ -278,6 +290,22 @@ if platform == 'win'
       dependencies: [pugl_dep, pugl_stub_dep],
       implicit_include_directories: false,
     ),
+    suite: 'unit',
+  )
+endif
+
+# Characters that the keys write on several Win32 keyboard layouts
+if platform == 'win'
+  test(
+    'win_key_character',
+    executable(
+      'test_win_key_character',
+      'test_win_key_character.c',
+      c_args: test_c_args + platform_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    is_parallel: false,
     suite: 'unit',
   )
 endif

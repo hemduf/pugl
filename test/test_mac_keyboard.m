@@ -370,6 +370,98 @@ testShiftedKeys(PuglWorld* const world, NSView* const parent)
   puglFreeView(state.view);
 }
 
+// Return the character of an event if there is exactly one, or zero
+static uint32_t
+singleCharacter(NSEvent* const event)
+{
+  NSString* const characters = [event characters];
+  if ([characters length] != 1U) {
+    return 0U;
+  }
+
+  const unichar c = [characters characterAtIndex:0U];
+  return (c < 0x20U || (c >= 0x7FU && c < 0xA0U) ||
+          (c >= 0xE000U && c <= 0xF8FFU))
+           ? 0U
+           : c;
+}
+
+// Any key can be asked for what it writes, at any time, and this gives what the
+// events of the key have.
+static void
+testKeyCharacters(PuglWorld* const world, NSView* const parent)
+{
+  TestState     state    = {0};
+  NSView* const native   = newEmbeddedView(world, parent, &state);
+  unsigned      nLetters = 0U;
+  unsigned      nDigits  = 0U;
+  unsigned      nShifted = 0U;
+  unsigned      nOption  = 0U;
+
+  const uint32_t first = puglGetKeyCharacter(world, 0U, 0U);
+  CHECK(first);
+
+  for (unsigned short code = 0U; code <= 0x7FU; ++code) {
+    const uint32_t plain   = puglGetKeyCharacter(world, code, 0U);
+    const uint32_t shifted = puglGetKeyCharacter(world, code, PUGL_MOD_SHIFT);
+    const uint32_t option  = puglGetKeyCharacter(world, code, PUGL_MOD_ALT);
+    const uint32_t caps = puglGetKeyCharacter(world, code, PUGL_MOD_CAPS_LOCK);
+
+    // Control and command change nothing
+    CHECK(puglGetKeyCharacter(world, code, PUGL_MOD_CTRL | PUGL_MOD_SUPER) ==
+          plain);
+
+    if (code >= 0x36U && code <= 0x3FU) {
+      CHECK(!plain && !shifted && !option && !caps);
+      continue;
+    }
+
+    NSEvent* const press = layoutEvent(NSEventTypeKeyDown, 0U, code);
+    CHECK(plain == singleCharacter(press));
+    CHECK(shifted == singleCharacter(layoutEvent(
+                       NSEventTypeKeyDown, NSEventModifierFlagShift, code)));
+    CHECK(option == singleCharacter(layoutEvent(
+                      NSEventTypeKeyDown, NSEventModifierFlagOption, code)));
+
+    // The key of an event is the character that it writes without modifiers
+    [native keyDown:press];
+    const uint32_t key = state.lastKey.key;
+    CHECK(state.lastKey.keycode == code);
+    if (plain > 0x20U && !(key >= 0xE000U && key <= 0xF8FFU)) {
+      CHECK(key == plain);
+    }
+
+    // Asking for a dead key doesn't change the next character
+    CHECK(puglGetKeyCharacter(world, 0U, 0U) == first);
+
+    nLetters += plain >= 'a' && plain <= 'z' && caps == plain - 'a' + 'A';
+    nDigits +=
+      (plain >= '0' && plain <= '9') || (shifted >= '0' && shifted <= '9');
+    nShifted += plain && shifted && plain != shifted;
+    nOption += option && option != plain;
+  }
+
+  // The keypad has digits in any case, and any layout has more with shift
+  CHECK(nDigits >= 10U);
+  CHECK(nShifted >= 10U);
+  printf("%u letters, %u digits, %u with shift, %u with option\n",
+         nLetters,
+         nDigits,
+         nShifted,
+         nOption);
+
+  // Special keys, and codes that no key has
+  CHECK(!puglGetKeyCharacter(world, keyCodeLeftArrow, 0U));
+  CHECK(!puglGetKeyCharacter(world, 0x24U, 0U)); // Return
+  CHECK(!puglGetKeyCharacter(world, 0x80U, 0U));
+  CHECK(!puglGetKeyCharacter(world, 0x10000U, 0U));
+  CHECK(!puglGetKeyCharacter(world, UINT32_MAX, 0U));
+  CHECK(puglGetKeyCharacter(world, 0x31U, 0U) == ' ');
+  CHECK(puglGetKeyCharacter(world, keyCodeKeypad5, 0U) == '5');
+
+  puglFreeView(state.view);
+}
+
 // A character outside the Basic Multilingual Plane is one UTF-16 surrogate
 // pair, but one Unicode scalar and one text event.
 static void
@@ -512,6 +604,7 @@ main(void)
   testKeypadText(world, parent);
   testSupplementaryText(world, parent);
   testShiftedKeys(world, parent);
+  testKeyCharacters(world, parent);
 
   // Multi-character insertion stops when the first text callback retires the
   // view.  A retained, retired wrapper safely ignores subsequent native input.

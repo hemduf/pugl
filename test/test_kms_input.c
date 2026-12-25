@@ -251,6 +251,40 @@ testKeyboard(PuglTest* const test, const int fd, const bool compose)
   }
 }
 
+/// Check what the keys write on the French layout, without pressing them
+static void
+testKeyCharacters(const PuglTest* const test)
+{
+  PuglWorld* const world     = test->world;
+  const size_t     numEvents = test->numEvents;
+
+  assert(puglGetKeyCharacter(world, KEY_Q + 8U, 0U) == 'a');
+  assert(puglGetKeyCharacter(world, KEY_Q + 8U, PUGL_MOD_SHIFT) == 'A');
+  assert(puglGetKeyCharacter(world, KEY_Q + 8U, PUGL_MOD_CAPS_LOCK) == 'A');
+  assert(puglGetKeyCharacter(world, KEY_1 + 8U, 0U) == '&');
+  assert(puglGetKeyCharacter(world, KEY_1 + 8U, PUGL_MOD_SHIFT) == '1');
+  assert(puglGetKeyCharacter(world, KEY_2 + 8U, 0U) == 0xE9U);
+  assert(puglGetKeyCharacter(world, KEY_2 + 8U, PUGL_MOD_SHIFT) == '2');
+  assert(puglGetKeyCharacter(world, KEY_DOT + 8U, 0U) == ':');
+  assert(puglGetKeyCharacter(world, KEY_DOT + 8U, PUGL_MOD_SHIFT) == '/');
+  assert(puglGetKeyCharacter(world, KEY_SPACE + 8U, 0U) == ' ');
+
+  // Control, alt, and super change nothing
+  assert(puglGetKeyCharacter(
+           world, KEY_1 + 8U, PUGL_MOD_CTRL | PUGL_MOD_ALT | PUGL_MOD_SUPER) ==
+         '&');
+
+  // A dead key, keys that write nothing, and codes that no key has
+  assert(!puglGetKeyCharacter(world, KEY_LEFTBRACE + 8U, 0U));
+  assert(!puglGetKeyCharacter(world, KEY_F5 + 8U, 0U));
+  assert(!puglGetKeyCharacter(world, KEY_ENTER + 8U, 0U));
+  assert(!puglGetKeyCharacter(world, KEY_LEFTSHIFT + 8U, 0U));
+  assert(!puglGetKeyCharacter(world, 0U, 0U));
+  assert(!puglGetKeyCharacter(world, UINT32_MAX, 0U));
+
+  assert(test->numEvents == numEvents);
+}
+
 #else
 
 /// Return the number of files the process has open
@@ -403,7 +437,9 @@ main(void)
   const bool compose =
     !access("/usr/share/X11/locale/en_US.UTF-8/Compose", R_OK);
 
+  testKeyCharacters(&test);
   testKeyboard(&test, keyboard, compose);
+  testKeyCharacters(&test);
   testMouse(&test, mouse);
 
   // Removing a keyboard releases its keys, so Shift doesn't stay down

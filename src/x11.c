@@ -319,6 +319,38 @@ puglGetNativeWorld(PuglWorld* const world)
   return world->impl->display;
 }
 
+uint32_t
+puglGetKeyCharacter(PuglWorld* const world,
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  if (keycode < 8U || keycode > 255U) {
+    return 0U;
+  }
+
+  XKeyEvent event = PUGL_INIT_STRUCT;
+  event.type      = KeyPress;
+  event.display   = world->impl->display;
+  event.keycode   = keycode;
+  event.state     = world->impl->keyGroup |
+                    ((mods & PUGL_MOD_SHIFT) ? (unsigned)ShiftMask : 0U) |
+                    ((mods & PUGL_MOD_CAPS_LOCK) ? (unsigned)LockMask : 0U);
+
+  char      str[8] = PUGL_INIT_STRUCT;
+  KeySym    sym    = 0;
+  const int len    = XLookupString(&event, str, sizeof(str) - 1, &sym, NULL);
+
+  // Read the symbol itself if possible, since the string depends on the locale
+  const uint32_t character =
+    ((sym >= 0x20U && sym <= 0x7EU) || (sym >= 0xA0U && sym <= 0xFFU))
+      ? (uint32_t)sym
+    : ((sym & 0xFF000000U) == 0x01000000U) ? (uint32_t)(sym & 0x00FFFFFFU)
+    : (len > 0)                            ? puglDecodeUTF8((const uint8_t*)str)
+                                           : 0U;
+
+  return puglFilterKeyCharacter(character);
+}
+
 double
 puglGetWorldScaleFactor(const PuglWorld* const world,
                         const PuglNativeView   parent,
@@ -1047,6 +1079,9 @@ translateKey(PuglView* const view, XEvent* const xevent, PuglEvent* const event)
   const bool     filter = XFilterEvent(xevent, None);
 
   event->key.keycode = xevent->xkey.keycode;
+
+  // Remember the layout (see XkbGroupForCoreState)
+  view->world->impl->keyGroup = state & 0x6000U;
 
   // Mask off the control and shift bits to get the lowercase "main" symbol
   xevent->xkey.state =

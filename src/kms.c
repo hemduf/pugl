@@ -645,6 +645,14 @@ puglGetNativeWorld(PuglWorld* const world)
   return &world->impl->native;
 }
 
+uint32_t
+puglGetKeyCharacter(PuglWorld* const world,
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  return puglFilterKeyCharacter(puglKmsKeyCharacter(world, keycode, mods));
+}
+
 double
 puglGetWorldScaleFactor(const PuglWorld* const world,
                         const PuglNativeView   PUGL_UNUSED(parent),

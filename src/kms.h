@@ -444,6 +444,10 @@ puglKmsFreeKeyboard(PuglWorld* world);
 PuglMods
 puglKmsKeyboardMods(const PuglWorld* world);
 
+/// Return the character that a key writes with only these modifiers, or zero
+uint32_t
+puglKmsKeyCharacter(const PuglWorld* world, uint32_t keycode, PuglMods mods);
+
 /// Rebuild the keyboard state from the keys that are down on all keyboards
 void
 puglKmsResetKeyboard(PuglWorld* world);

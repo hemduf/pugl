@@ -1793,6 +1793,52 @@ puglGetNativeWorld(PuglWorld* world)
   return world->impl->app;
 }
 
+uint32_t
+puglGetKeyCharacter(PuglWorld* const world,
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  (void)world;
+
+  uint32_t character = 0U;
+  @autoreleasepool {
+    // Make the event that the system would send, which is never posted
+    const CGEventRef source =
+      keycode <= 0x7FU
+        ? CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, true)
+        : NULL;
+
+    if (source) {
+      const CGEventFlags flags =
+        CGEventGetFlags(source) &
+        (kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad);
+
+      CGEventSetFlags(
+        source,
+        flags | ((mods & PUGL_MOD_SHIFT) ? kCGEventFlagMaskShift : 0U) |
+          ((mods & PUGL_MOD_CAPS_LOCK) ? kCGEventFlagMaskAlphaShift : 0U) |
+          ((mods & PUGL_MOD_ALT) ? kCGEventFlagMaskAlternate : 0U));
+
+      NSEvent* const event = [NSEvent eventWithCGEvent:source];
+      CFRelease(source);
+
+      // Modifier keys have an event of another type, without characters
+      const NSString* const characters =
+        [event type] == NSEventTypeKeyDown ? [event characters] : nil;
+
+      const NSUInteger length = [characters length];
+      if (length == 1U ||
+          (length == 2U && CFStringIsSurrogateHighCharacter(
+                             [characters characterAtIndex:0U]))) {
+        character = puglFilterKeyCharacter(
+          puglDecodeUTF8((const uint8_t*)[characters UTF8String]));
+      }
+    }
+  }
+
+  return character;
+}
+
 double
 puglGetWorldScaleFactor(const PuglWorld* const world,
                         const PuglNativeView   parent,

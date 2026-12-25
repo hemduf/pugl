@@ -699,6 +699,40 @@ initCharEvent(PuglEvent* event, PuglView* view, WPARAM wParam, LPARAM lParam)
   }
 }
 
+uint32_t
+puglGetKeyCharacter(PuglWorld* const PUGL_UNUSED(world),
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  const UINT vkey = MapVirtualKey(keycode & 0xFFU, MAPVK_VSC_TO_VK);
+  if (!vkey || keycode > 0xFFU) {
+    return 0U;
+  }
+
+  BYTE keyboardState[256] = PUGL_INIT_STRUCT;
+  if (mods & PUGL_MOD_SHIFT) {
+    keyboardState[VK_SHIFT] = 0x80U;
+  }
+
+  if (mods & PUGL_MOD_CAPS_LOCK) {
+    keyboardState[VK_CAPITAL] = 0x01U;
+  }
+
+  if (mods & PUGL_MOD_ALT) {
+    // Windows treats AltGr as both control and alt
+    keyboardState[VK_CONTROL] = 0x80U;
+    keyboardState[VK_MENU]    = 0x80U;
+  }
+
+  wchar_t   buf[5] = PUGL_INIT_STRUCT;
+  const int n      = ToUnicode(vkey, keycode, keyboardState, buf, 4, 1U << 2U);
+
+  // A surrogate pair is one character
+  return (n == 1 || (n == 2 && IS_SURROGATE_PAIR(buf[0], buf[1])))
+           ? puglFilterKeyCharacter(puglDecodeUTF16(buf, n))
+           : 0U;
+}
+
 static bool
 ignoreKeyEvent(PuglView* view, LPARAM lParam)
 {

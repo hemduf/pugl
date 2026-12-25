@@ -37,6 +37,7 @@ struct PuglKmsKeyboardImpl {
   struct xkb_keymap*        keymap;
   struct xkb_state*         state;     ///< Full state, for text
   struct xkb_state*         baseState; ///< Without Shift/Lock/Control, for keys
+  struct xkb_state*         charState; ///< For puglKmsKeyCharacter()
   struct xkb_compose_table* composeTable;
   struct xkb_compose_state* compose;
   uint32_t                  shift; ///< Modifier indices
@@ -102,6 +103,7 @@ freeKeyboard(PuglKmsKeyboard* const keyboard)
 {
   xkb_compose_state_unref(keyboard->compose);
   xkb_compose_table_unref(keyboard->composeTable);
+  xkb_state_unref(keyboard->charState);
   xkb_state_unref(keyboard->baseState);
   xkb_state_unref(keyboard->state);
   xkb_keymap_unref(keyboard->keymap);
@@ -122,7 +124,8 @@ initKeyboard(PuglKmsKeyboard* const keyboard)
       !(keyboard->keymap = xkb_keymap_new_from_names(
           keyboard->context, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS)) ||
       !(keyboard->state = xkb_state_new(keyboard->keymap)) ||
-      !(keyboard->baseState = xkb_state_new(keyboard->keymap))) {
+      !(keyboard->baseState = xkb_state_new(keyboard->keymap)) ||
+      !(keyboard->charState = xkb_state_new(keyboard->keymap))) {
     freeKeyboard(keyboard);
     keyboard->failed = true;
     return false;
@@ -470,4 +473,26 @@ PuglMods
 puglKmsKeyboardMods(const PuglWorld* const world)
 {
   return keyboardMods(world->impl->keyboard);
+}
+
+uint32_t
+puglKmsKeyCharacter(const PuglWorld* const world,
+                    const uint32_t         keycode,
+                    const PuglMods         mods)
+{
+  const PuglKmsKeyboard* const keyboard = world->impl->keyboard;
+  if (!keyboard || !keyboard->charState) {
+    return 0U;
+  }
+
+  xkb_state_update_mask(
+    keyboard->charState,
+    ((mods & PUGL_MOD_SHIFT) ? modMask(keyboard->shift) : 0U),
+    0U,
+    ((mods & PUGL_MOD_CAPS_LOCK) ? modMask(keyboard->lock) : 0U),
+    0U,
+    0U,
+    xkb_state_serialize_layout(keyboard->state, XKB_STATE_LAYOUT_EFFECTIVE));
+
+  return xkb_state_key_get_utf32(keyboard->charState, keycode);
 }
