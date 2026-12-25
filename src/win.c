@@ -108,7 +108,12 @@ typedef struct {
   size_t bytes; ///< Number of bytes in UTF-8
 } PuglWinTextSize;
 
-/// Measure a text that ends at its terminator, or after `maxUnits`
+/**
+   Measure a text that ends at its terminator, or after `maxUnits`.
+
+   The size can not overflow in a 32-bit process, where a block of memory is
+   smaller than 2 GiB, so it has at most 3 GiB of UTF-8.
+*/
 static PuglWinTextSize
 puglMeasureText(const wchar_t* const wstr, const size_t maxUnits)
 {

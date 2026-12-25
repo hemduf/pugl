@@ -167,7 +167,7 @@ This will result in a :enumerator:`PUGL_DATA_OFFER` event being sent as above,
 which must be accepted to ultimately receive the data in the desired data type.
 
 Another application can copy a text of any size.
-To limit the memory that a paste can take,
+To limit the memory that Pugl takes for a paste,
 set :enumerator:`PUGL_MAX_CLIPBOARD_TEXT` to a number of bytes:
 
 .. code-block:: c

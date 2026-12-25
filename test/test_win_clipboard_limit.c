@@ -27,10 +27,11 @@
 
 #define UNITS(text) ((sizeof(text) / sizeof(wchar_t)) - 1U)
 
-static unsigned numAllocations    = 0U;
-static bool     refuseAllocations = false;
+static unsigned numAllocations = 0U;
 
 #if COUNT_ALLOCATIONS
+
+static bool refuseAllocations = false;
 
 static int __cdecl
 onAllocation(const int                  type,
@@ -66,19 +67,30 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   return PUGL_SUCCESS;
 }
 
-// Copy some units exactly as they are, as another application can do
+// Leave the clipboard open and empty
 static void
-copyUnits(const wchar_t* const units, const size_t numUnits)
+openEmptyClipboard(PuglView* const view)
 {
+  const HWND owner = (HWND)puglGetNativeView(view);
+
   // Other programs may also open the clipboard after each change
-  bool opened = OpenClipboard(NULL);
+  bool opened = OpenClipboard(owner);
   for (unsigned i = 0U; !opened && i < 100U; ++i) {
     Sleep(20U);
-    opened = OpenClipboard(NULL);
+    opened = OpenClipboard(owner);
   }
 
   assert(opened);
   assert(EmptyClipboard());
+}
+
+// Copy some units exactly as they are, as another application can do
+static void
+copyUnits(PuglView* const      view,
+          const wchar_t* const units,
+          const size_t         numUnits)
+{
+  openEmptyClipboard(view);
 
   const HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, numUnits * sizeof(wchar_t));
   assert(mem);
@@ -146,7 +158,7 @@ checkLimit(PuglView* const      view,
 {
   const int size = (int)strlen(expected);
 
-  copyUnits(units, numUnits + 1U);
+  copyUnits(view, units, numUnits + 1U);
   assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, PUGL_DONT_CARE));
   checkAccepted(view, expected);
   assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, INT_MAX));
@@ -206,23 +218,30 @@ main(void)
 
   // The text ends at its terminator, whatever follows
   static const wchar_t longer[] = {'a', 'b', 0, 'c', 'd', 0};
-  copyUnits(longer, UNITS(longer) + 1U);
+  copyUnits(view, longer, UNITS(longer) + 1U);
   assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, 2));
   checkAccepted(view, "ab");
 
+  // Windows writes a missing terminator itself, over the last unit
+  copyUnits(view, L"abcdefgh", 8U);
+  assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, 7));
+  checkAccepted(view, "abcdefg");
+  assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, 6));
+  checkRefused(view, 7U);
+
   // A maximum of zero only accepts an empty text
   assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, 0));
-  checkRefused(view, 2U);
-  copyUnits(L"", 1U);
+  checkRefused(view, 7U);
+  copyUnits(view, L"", 1U);
   checkAccepted(view, "");
 
   // The text before a refused one is gone, and the next one is accepted
   assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, 3));
-  copyUnits(L"abc", 4U);
+  copyUnits(view, L"abc", 4U);
   checkAccepted(view, "abc");
-  copyUnits(L"abcd", 5U);
+  copyUnits(view, L"abcd", 5U);
   checkRefused(view, 4U);
-  copyUnits(L"xyz", 4U);
+  copyUnits(view, L"xyz", 4U);
   checkAccepted(view, "xyz");
 
 #if COUNT_ALLOCATIONS
@@ -236,10 +255,13 @@ main(void)
   checkAccepted(view, "xyz");
 #endif
 
-  // Every other reason also gives no size
-  size_t other = 7U;
-  assert(!puglGetClipboard(view, PUGL_CLIPBOARD_GENERAL, 1U, &other));
-  assert(!other);
+  // Another type or an empty clipboard gives no size either
+  size_t none = 7U;
+  assert(!puglGetClipboard(view, PUGL_CLIPBOARD_GENERAL, 1U, &none));
+  assert(!none);
+  openEmptyClipboard(view);
+  assert(CloseClipboard());
+  checkRefused(view, 0U);
 
   puglFreeView(view);
   puglFreeWorld(world);

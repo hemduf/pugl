@@ -1170,9 +1170,10 @@ typedef enum {
      Maximum size in bytes of a text read from the general clipboard.
 
      The size is the one of the text in UTF-8, without a terminator.  A larger
-     text is refused by puglGetClipboard() before any memory is allocated for
-     it.  Unlike other hints, this one can change at any time.  The default is
-     #PUGL_DONT_CARE, for no maximum.
+     text is refused by puglGetClipboard() before it is converted, so Pugl
+     allocates no memory for it.  The system may still give the process a copy
+     of its own.  Unlike other hints, this one can change at any time.  The
+     default is #PUGL_DONT_CARE, for the most that the system can convert.
 
      Only Windows uses this for now, other systems ignore it.
   */
@@ -1944,7 +1945,8 @@ puglSetClipboard(PuglView*     view,
    puglSetClipboard() or copied from another application.
 
    If the contents are a text larger than #PUGL_MAX_CLIPBOARD_TEXT, then null
-   is returned and `len` is set to the size of that text.
+   is returned and `len` is set to the size of that text.  If null is returned
+   for any other reason, then `len` is set to 0.
 
    @param view The view.
    @param clipboard Clipboard to get data from.
