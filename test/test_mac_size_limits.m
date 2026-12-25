@@ -11,6 +11,7 @@
 #include <pugl/stub.h>
 
 #import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
 
 #include <math.h>
 #include <stdbool.h>
@@ -60,13 +61,20 @@ show(PuglView* const view)
   CHECK(!puglShow(view, PUGL_SHOW_PASSIVE));
 }
 
-/// Check the size after the layout passes that follow an event loop iteration
+/// Run the layout passes that follow an event loop iteration
 static void
-checkSize(PuglView* const view, const unsigned width, const unsigned height)
+updateView(PuglView* const view)
 {
   for (unsigned i = 0U; i < 5U; ++i) {
     CHECK(!puglUpdate(puglGetWorld(view), 0.02));
   }
+}
+
+/// Check the size after the next layout passes
+static void
+checkSize(PuglView* const view, const unsigned width, const unsigned height)
+{
+  updateView(view);
 
   NSView* const   native  = (NSView*)puglGetNativeView(view);
   NSWindow* const window  = [native window];
@@ -383,6 +391,189 @@ testScreenChange(PuglWorld* const world)
   puglFreeView(view);
 }
 
+static CGFloat simulatedScale = 1.0;
+
+static CGFloat
+scaleOfScreen(id self, SEL command)
+{
+  (void)self;
+  (void)command;
+  return simulatedScale;
+}
+
+/// Check the size of the window and its limits, all in points
+static void
+checkPoints(PuglView* const view,
+            const NSSize    size,
+            const NSSize    minimum,
+            const NSSize    maximum)
+{
+  updateView(view);
+
+  NSWindow* const window = [(NSView*)puglGetNativeView(view) window];
+  const NSSize content   = [window contentRectForFrameRect:[window frame]].size;
+  if (!NSEqualSizes(content, size)) {
+    fprintf(stderr,
+            "at scale %g, expected %gx%g points, got %gx%g\n",
+            simulatedScale,
+            size.width,
+            size.height,
+            content.width,
+            content.height);
+  }
+  CHECK(NSEqualSizes(content, size));
+  CHECK(NSEqualSizes([window contentMinSize], minimum));
+  CHECK(NSEqualSizes([window contentMaxSize], maximum));
+
+  const PuglArea pixels = puglGetSizeHint(view, PUGL_CURRENT_SIZE);
+  CHECK(pixels.width == size.width * simulatedScale);
+  CHECK(pixels.height == size.height * simulatedScale);
+}
+
+static void
+moveToScale(PuglView* const view, const double scale)
+{
+  NSWindow* const window = [(NSView*)puglGetNativeView(view) window];
+  simulatedScale         = scale;
+  [[NSNotificationCenter defaultCenter]
+    postNotificationName:NSWindowDidChangeScreenNotification
+                  object:window];
+}
+
+static void
+setLimit(PuglView* const view, const PuglSizeHint hint, const NSSize points)
+{
+  CHECK(!puglSetSizeHint(view,
+                         hint,
+                         (unsigned)(points.width * simulatedScale),
+                         (unsigned)(points.height * simulatedScale)));
+}
+
+static void
+checkScaleChange(PuglWorld* const world, const double from, const double to)
+{
+  const NSSize size    = NSMakeSize(480.0, 400.0);
+  const NSSize minimum = NSMakeSize(300.0, 260.0);
+  const NSSize maximum = NSMakeSize(600.0, 500.0);
+  const NSSize lower   = NSMakeSize(280.0, 240.0);
+  const NSSize higher  = NSMakeSize(620.0, 520.0);
+
+  simulatedScale       = from;
+  PuglView* const view = newView(
+    world, (unsigned)(size.width * from), (unsigned)(size.height * from));
+  setLimit(view, PUGL_MIN_SIZE, minimum);
+  setLimit(view, PUGL_MAX_SIZE, maximum);
+  show(view);
+  checkPoints(view, size, minimum, maximum);
+
+  // The window keeps its size and its limits, there and back
+  moveToScale(view, to);
+  checkPoints(view, size, minimum, maximum);
+  const PuglArea pixels = puglGetSizeHint(view, PUGL_MIN_SIZE);
+  CHECK(pixels.width == minimum.width * to);
+  CHECK(pixels.height == minimum.height * to);
+  moveToScale(view, from);
+  checkPoints(view, size, minimum, maximum);
+
+  // Limits that the application sets again in the new scale are kept as is
+  moveToScale(view, to);
+  setLimit(view, PUGL_MIN_SIZE, minimum);
+  setLimit(view, PUGL_MAX_SIZE, maximum);
+  checkPoints(view, size, minimum, maximum);
+
+  // The application may set them before the notification of the new screen
+  simulatedScale = from;
+  setLimit(view, PUGL_MIN_SIZE, lower);
+  moveToScale(view, from);
+  checkPoints(view, size, lower, maximum);
+  simulatedScale = to;
+  setLimit(view, PUGL_MAX_SIZE, higher);
+  moveToScale(view, to);
+  checkPoints(view, size, lower, higher);
+
+  // It may also ask for a size, which is limited in the new scale
+  simulatedScale = from;
+  setLimit(view, PUGL_CURRENT_SIZE, lower);
+  moveToScale(view, from);
+  checkPoints(view, lower, lower, higher);
+  simulatedScale = to;
+  setLimit(view, PUGL_CURRENT_SIZE, higher);
+  moveToScale(view, to);
+  checkPoints(view, higher, lower, higher);
+
+  // While the window is on no screen, nothing is resized or forgotten
+  moveToScale(view, 0.0);
+  moveToScale(view, from);
+  checkPoints(view, higher, lower, higher);
+
+  // A new window has the previous limits, whatever its scale is
+  CHECK(!puglUnrealize(view));
+  simulatedScale = to;
+  setLimit(view, PUGL_DEFAULT_SIZE, size);
+  show(view);
+  checkPoints(view, size, lower, higher);
+
+  // Limits set while there is no window belong to the scale of the next one
+  CHECK(!puglUnrealize(view));
+  simulatedScale = from;
+  setLimit(view, PUGL_DEFAULT_SIZE, size);
+  setLimit(view, PUGL_MIN_SIZE, minimum);
+  setLimit(view, PUGL_MAX_SIZE, maximum);
+  show(view);
+  checkPoints(view, size, minimum, maximum);
+
+  puglFreeView(view);
+}
+
+/// Test that a window with odd limits isn't resized by their rounding
+static void
+testOddLimits(PuglWorld* const world)
+{
+  simulatedScale       = 2.0;
+  PuglView* const view = newView(world, 801U, 601U);
+  CHECK(!puglSetSizeHint(view, PUGL_MIN_SIZE, 801U, 601U));
+  CHECK(!puglSetSizeHint(view, PUGL_MAX_SIZE, 801U, 601U));
+  show(view);
+
+  NSWindow* const window = [(NSView*)puglGetNativeView(view) window];
+  const NSRect    before = [window frame];
+  moveToScale(view, 1.0);
+  CHECK(NSEqualRects([window frame], before));
+
+  const PuglArea minimum = puglGetSizeHint(view, PUGL_MIN_SIZE);
+  const PuglArea maximum = puglGetSizeHint(view, PUGL_MAX_SIZE);
+  CHECK(minimum.width == 400U && minimum.height == 300U);
+  CHECK(maximum.width == 401U && maximum.height == 301U);
+
+  // The widest limits stay within what a size can be
+  CHECK(!puglSetSizeHint(view, PUGL_MIN_SIZE, 1U, 1U));
+  CHECK(!puglSetSizeHint(view, PUGL_MAX_SIZE, INT16_MAX, INT16_MAX));
+  moveToScale(view, 2.0);
+  const PuglArea widest = puglGetSizeHint(view, PUGL_MAX_SIZE);
+  CHECK(widest.width == INT16_MAX && widest.height == INT16_MAX);
+  CHECK(!puglSetSizeHint(view, PUGL_MIN_SIZE, 1U, 1U));
+  moveToScale(view, 1.0);
+  const PuglArea least = puglGetSizeHint(view, PUGL_MIN_SIZE);
+  CHECK(least.width == 1U && least.height == 1U);
+  puglFreeView(view);
+}
+
+/// Test moves to a screen with another scale factor, simulated by its method
+static void
+testScaleChange(PuglWorld* const world)
+{
+  Method const method =
+    class_getInstanceMethod([NSScreen class], @selector(backingScaleFactor));
+  CHECK(method);
+  IMP const original = method_setImplementation(method, (IMP)scaleOfScreen);
+
+  checkScaleChange(world, 2.0, 1.0);
+  checkScaleChange(world, 1.0, 2.0);
+  testOddLimits(world);
+
+  method_setImplementation(method, original);
+}
+
 static void
 testConstraintCount(PuglWorld* const world)
 {
@@ -449,6 +640,7 @@ main(void)
   testPosition(world);
   testAspects(world);
   testScreenChange(world);
+  testScaleChange(world);
   testConstraintCount(world);
   testEmbedded(world);
 

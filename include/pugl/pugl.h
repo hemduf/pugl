@@ -1219,14 +1219,16 @@ typedef enum {
   /**
      Minimum size.
 
-     If set, the view should be at least this large.
+     If set, the view should be at least this large.  On MacOS, this is
+     converted when the window moves to a screen with another scale factor.
   */
   PUGL_MIN_SIZE,
 
   /**
      Maximum size.
 
-     If set, the view should be at most this large.
+     If set, the view should be at most this large.  On MacOS, this is
+     converted when the window moves to a screen with another scale factor.
   */
   PUGL_MAX_SIZE,
 
