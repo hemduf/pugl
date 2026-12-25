@@ -489,7 +489,7 @@ puglKmsKeyCharacter(const PuglWorld* const world,
     keyboard->charState,
     ((mods & PUGL_MOD_SHIFT) ? modMask(keyboard->shift) : 0U),
     0U,
-    ((mods & PUGL_MOD_CAPS_LOCK) ? modMask(keyboard->lock) : 0U),
+    0U,
     0U,
     0U,
     xkb_state_serialize_layout(keyboard->state, XKB_STATE_LAYOUT_EFFECTIVE));

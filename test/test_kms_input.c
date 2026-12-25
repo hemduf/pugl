@@ -260,7 +260,7 @@ testKeyCharacters(const PuglTest* const test)
 
   assert(puglGetKeyCharacter(world, KEY_Q + 8U, 0U) == 'a');
   assert(puglGetKeyCharacter(world, KEY_Q + 8U, PUGL_MOD_SHIFT) == 'A');
-  assert(puglGetKeyCharacter(world, KEY_Q + 8U, PUGL_MOD_CAPS_LOCK) == 'A');
+  assert(puglGetKeyCharacter(world, KEY_Q + 8U, PUGL_MOD_CAPS_LOCK) == 'a');
   assert(puglGetKeyCharacter(world, KEY_1 + 8U, 0U) == '&');
   assert(puglGetKeyCharacter(world, KEY_1 + 8U, PUGL_MOD_SHIFT) == '1');
   assert(puglGetKeyCharacter(world, KEY_2 + 8U, 0U) == 0xE9U);

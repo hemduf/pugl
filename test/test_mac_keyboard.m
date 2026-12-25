@@ -405,14 +405,14 @@ testKeyCharacters(PuglWorld* const world, NSView* const parent)
     const uint32_t plain   = puglGetKeyCharacter(world, code, 0U);
     const uint32_t shifted = puglGetKeyCharacter(world, code, PUGL_MOD_SHIFT);
     const uint32_t option  = puglGetKeyCharacter(world, code, PUGL_MOD_ALT);
-    const uint32_t caps = puglGetKeyCharacter(world, code, PUGL_MOD_CAPS_LOCK);
 
-    // Control and command change nothing
-    CHECK(puglGetKeyCharacter(world, code, PUGL_MOD_CTRL | PUGL_MOD_SUPER) ==
+    // The others change nothing
+    CHECK(puglGetKeyCharacter(
+            world, code, PUGL_MOD_CTRL | PUGL_MOD_SUPER | PUGL_MOD_CAPS_LOCK) ==
           plain);
 
     if (code >= 0x36U && code <= 0x3FU) {
-      CHECK(!plain && !shifted && !option && !caps);
+      CHECK(!plain && !shifted && !option);
       continue;
     }
 
@@ -429,12 +429,16 @@ testKeyCharacters(PuglWorld* const world, NSView* const parent)
     CHECK(state.lastKey.keycode == code);
     if (plain > 0x20U && !(key >= 0xE000U && key <= 0xF8FFU)) {
       CHECK(key == plain);
+
+      [native keyDown:layoutEvent(
+                        NSEventTypeKeyDown, NSEventModifierFlagCapsLock, code)];
+      CHECK(state.lastKey.key == plain);
     }
 
     // Asking for a dead key doesn't change the next character
     CHECK(puglGetKeyCharacter(world, 0U, 0U) == first);
 
-    nLetters += plain >= 'a' && plain <= 'z' && caps == plain - 'a' + 'A';
+    nLetters += plain >= 'a' && plain <= 'z' && shifted == plain - 'a' + 'A';
     nDigits +=
       (plain >= '0' && plain <= '9') || (shifted >= '0' && shifted <= '9');
     nShifted += plain && shifted && plain != shifted;

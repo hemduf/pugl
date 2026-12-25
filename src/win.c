@@ -699,38 +699,78 @@ initCharEvent(PuglEvent* event, PuglView* view, WPARAM wParam, LPARAM lParam)
   }
 }
 
-uint32_t
-puglGetKeyCharacter(PuglWorld* const PUGL_UNUSED(world),
-                    const uint32_t   keycode,
-                    const PuglMods   mods)
-{
-  const UINT vkey = MapVirtualKey(keycode & 0xFFU, MAPVK_VSC_TO_VK);
-  if (!vkey || keycode > 0xFFU) {
-    return 0U;
-  }
+/// The modifiers that select what a key writes
+typedef enum {
+  KEY_LEVEL_SHIFT = 1U << 0U,
+  KEY_LEVEL_ALTGR = 1U << 1U,
+} PuglWinKeyLevelFlag;
 
+static uint32_t
+readKeyCharacter(const HKL      layout,
+                 const UINT     vkey,
+                 const uint32_t keycode,
+                 const unsigned level)
+{
   BYTE keyboardState[256] = PUGL_INIT_STRUCT;
-  if (mods & PUGL_MOD_SHIFT) {
+  if (level & KEY_LEVEL_SHIFT) {
     keyboardState[VK_SHIFT] = 0x80U;
   }
 
-  if (mods & PUGL_MOD_CAPS_LOCK) {
-    keyboardState[VK_CAPITAL] = 0x01U;
-  }
-
-  if (mods & PUGL_MOD_ALT) {
+  if (level & KEY_LEVEL_ALTGR) {
     // Windows treats AltGr as both control and alt
     keyboardState[VK_CONTROL] = 0x80U;
     keyboardState[VK_MENU]    = 0x80U;
   }
 
   wchar_t   buf[5] = PUGL_INIT_STRUCT;
-  const int n      = ToUnicode(vkey, keycode, keyboardState, buf, 4, 1U << 2U);
+  const int n =
+    ToUnicodeEx(vkey, keycode, keyboardState, buf, 4, 1U << 2U, layout);
 
   // A surrogate pair is one character
   return (n == 1 || (n == 2 && IS_SURROGATE_PAIR(buf[0], buf[1])))
            ? puglFilterKeyCharacter(puglDecodeUTF16(buf, n))
            : 0U;
+}
+
+/// Read what all the keys write on the current layout, if not already known
+static bool
+updateKeyCharacters(PuglWorldInternals* const impl)
+{
+  const HKL layout = GetKeyboardLayout(0);
+  if (impl->keyLayout == layout) {
+    return true;
+  }
+
+  // When a dead key waits for the next key, then all answers have its accent.
+  // This is why the characters are kept, and read when there is none.
+  if (readKeyCharacter(layout, VK_SPACE, 0x39U, 0U) != ' ') {
+    return false;
+  }
+
+  for (uint32_t code = 0U; code < 128U; ++code) {
+    const UINT vkey = MapVirtualKeyEx(code, MAPVK_VSC_TO_VK, layout);
+    for (unsigned level = 0U; level < 4U; ++level) {
+      impl->keyCharacters[code][level] =
+        vkey ? readKeyCharacter(layout, vkey, code, level) : 0U;
+    }
+  }
+
+  impl->keyLayout = layout;
+  return true;
+}
+
+uint32_t
+puglGetKeyCharacter(PuglWorld* const world,
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  if (keycode >= 128U || !updateKeyCharacters(world->impl)) {
+    return 0U;
+  }
+
+  return world->impl
+    ->keyCharacters[keycode][((mods & PUGL_MOD_SHIFT) ? KEY_LEVEL_SHIFT : 0U) |
+                             ((mods & PUGL_MOD_ALT) ? KEY_LEVEL_ALTGR : 0U)];
 }
 
 static bool

@@ -319,6 +319,22 @@ puglGetNativeWorld(PuglWorld* const world)
   return world->impl->display;
 }
 
+/// Return the character of the key of an event, or zero if there is none
+static uint32_t
+lookupCharacter(XKeyEvent* const event, KeySym* const sym)
+{
+  char      str[8] = PUGL_INIT_STRUCT;
+  const int len    = XLookupString(event, str, sizeof(str) - 1, sym, NULL);
+
+  // Read the symbol itself if possible, since the string depends on the locale
+  const KeySym s = *sym;
+  return ((s >= 0x20U && s <= 0x7EU) || (s >= 0xA0U && s <= 0xFFU))
+           ? (uint32_t)s
+         : ((s & 0xFF000000U) == 0x01000000U) ? (uint32_t)(s & 0x00FFFFFFU)
+         : (len > 0) ? puglDecodeUTF8((const uint8_t*)str)
+                     : 0U;
+}
+
 uint32_t
 puglGetKeyCharacter(PuglWorld* const world,
                     const uint32_t   keycode,
@@ -333,22 +349,10 @@ puglGetKeyCharacter(PuglWorld* const world,
   event.display   = world->impl->display;
   event.keycode   = keycode;
   event.state     = world->impl->keyGroup |
-                    ((mods & PUGL_MOD_SHIFT) ? (unsigned)ShiftMask : 0U) |
-                    ((mods & PUGL_MOD_CAPS_LOCK) ? (unsigned)LockMask : 0U);
+                    ((mods & PUGL_MOD_SHIFT) ? (unsigned)ShiftMask : 0U);
 
-  char      str[8] = PUGL_INIT_STRUCT;
-  KeySym    sym    = 0;
-  const int len    = XLookupString(&event, str, sizeof(str) - 1, &sym, NULL);
-
-  // Read the symbol itself if possible, since the string depends on the locale
-  const uint32_t character =
-    ((sym >= 0x20U && sym <= 0x7EU) || (sym >= 0xA0U && sym <= 0xFFU))
-      ? (uint32_t)sym
-    : ((sym & 0xFF000000U) == 0x01000000U) ? (uint32_t)(sym & 0x00FFFFFFU)
-    : (len > 0)                            ? puglDecodeUTF8((const uint8_t*)str)
-                                           : 0U;
-
-  return puglFilterKeyCharacter(character);
+  KeySym sym = 0;
+  return puglFilterKeyCharacter(lookupCharacter(&event, &sym));
 }
 
 double
@@ -1083,23 +1087,23 @@ translateKey(PuglView* const view, XEvent* const xevent, PuglEvent* const event)
   // Remember the layout (see XkbGroupForCoreState)
   view->world->impl->keyGroup = state & 0x6000U;
 
-  // Mask off the control and shift bits to get the lowercase "main" symbol
+  // Mask off the control, shift, and lock bits to get the lowercase "main"
+  // symbol
   xevent->xkey.state =
-    xevent->xkey.state & ~(unsigned)(ControlMask | ShiftMask);
+    xevent->xkey.state & ~(unsigned)(ControlMask | ShiftMask | LockMask);
 
   // Lookup unshifted key
-  char          ustr[8] = PUGL_INIT_STRUCT;
-  KeySym        sym     = 0;
-  const int     ufound  = XLookupString(&xevent->xkey, ustr, 8, &sym, NULL);
-  const PuglKey special = keySymToSpecial(sym);
+  KeySym         sym       = 0;
+  const uint32_t character = lookupCharacter(&xevent->xkey, &sym);
+  const PuglKey  special   = keySymToSpecial(sym);
   if (special) {
     event->key.state = puglFilterMods(event->key.state, special);
     event->key.key   = special;
-  } else if (ufound > 0) {
-    event->key.key = puglDecodeUTF8((const uint8_t*)ustr);
+  } else {
+    event->key.key = character;
   }
 
-  if (xevent->type == KeyPress && !filter && (!special || ufound > 0) &&
+  if (xevent->type == KeyPress && !filter && (!special || character) &&
       view->impl->xic) {
     // Lookup shifted key for possible text event
     xevent->xkey.state = state;

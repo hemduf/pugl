@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 typedef struct {
   uint32_t keycode;
@@ -40,7 +41,7 @@ static const PuglTestLayout layouts[] = {
   // French: &, e acute, the dead circumflex, u grave, a in the place of Q, :
   {"0000040c",
    {{0x02U, '&', '1', 0U},
-    {0x03U, 0xE9U, '2', '~'},
+    {0x03U, 0xE9U, '2', 0U},
     {0x1AU, 0U, 0U, 0U},
     {0x28U, 0xF9U, '%', 0U},
     {0x10U, 'a', 'A', 0U},
@@ -71,6 +72,41 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   }
 
   return PUGL_SUCCESS;
+}
+
+/// Press a dead key, or the key after it
+static int
+typeKey(const uint32_t keycode, wchar_t* const buf)
+{
+  BYTE state[256] = {0U};
+
+  return ToUnicode(
+    MapVirtualKey(keycode, MAPVK_VSC_TO_VK), keycode, state, buf, 4, 0U);
+}
+
+/// Test that a dead key that waits for the next key changes nothing
+static void
+testDeadKey(PuglWorld* const world)
+{
+  static const uint32_t circumflex = 0x1AU;
+  static const uint32_t a          = 0x10U;
+  static const uint32_t ampersand  = 0x02U;
+
+  wchar_t buf[5] = {0};
+
+  // A world that has not read the layout can't tell until the accent is typed
+  assert(typeKey(circumflex, buf) == -1);
+  assert(!puglGetKeyCharacter(world, a, 0U));
+  assert(typeKey(a, buf) == 1 && buf[0] == 0xE2U);
+  assert(puglGetKeyCharacter(world, a, 0U) == 'a');
+
+  // Then an accent makes no difference, and is still there for the next key
+  assert(typeKey(circumflex, buf) == -1);
+  assert(puglGetKeyCharacter(world, a, 0U) == 'a');
+  assert(puglGetKeyCharacter(world, ampersand, 0U) == '&');
+  assert(puglGetKeyCharacter(world, ampersand, PUGL_MOD_SHIFT) == '1');
+  assert(!puglGetKeyCharacter(world, circumflex, 0U));
+  assert(typeKey(a, buf) == 1 && buf[0] == 0xE2U);
 }
 
 /// Send the press of a key to the view as Windows would, and return its key
@@ -127,10 +163,12 @@ testLayout(PuglWorld* const            world,
     assert(shifted == key->shifted);
     assert(!key->altGr || altGr == key->altGr);
 
-    // Control and super change nothing, and neither does the state of the
+    // The others change nothing, and neither does the state of the
     // keyboard or a dead key that was asked for before
-    assert(puglGetKeyCharacter(
-             world, keycode, PUGL_MOD_CTRL | PUGL_MOD_SUPER) == plain);
+    assert(puglGetKeyCharacter(world,
+                               keycode,
+                               PUGL_MOD_CTRL | PUGL_MOD_SUPER |
+                                 PUGL_MOD_CAPS_LOCK) == plain);
     assert(pressKey(view, keycode) == plain);
   }
 }
@@ -171,6 +209,10 @@ main(void)
 
     assert(ActivateKeyboardLayout(layout, 0U));
     if (GetKeyboardLayout(0) == layout) {
+      if (!strcmp(layouts[i].name, "0000040c")) {
+        testDeadKey(world);
+      }
+
       testLayout(world, view, &layouts[i]);
       ++nTested;
     }
@@ -178,17 +220,6 @@ main(void)
     ActivateKeyboardLayout(original, 0U);
     if (!wasLoaded && isLoaded(layout)) {
       UnloadKeyboardLayout(layout);
-    }
-  }
-
-  assert(nTested);
-
-  // The capital of a letter with caps lock, on any layout
-  for (uint32_t code = 0x10U; code < 0x33U; ++code) {
-    const uint32_t plain = puglGetKeyCharacter(world, code, 0U);
-    if (plain >= 'a' && plain <= 'z') {
-      assert(puglGetKeyCharacter(world, code, PUGL_MOD_CAPS_LOCK) ==
-             plain - 'a' + 'A');
     }
   }
 
@@ -206,5 +237,7 @@ main(void)
 
   puglFreeView(view);
   puglFreeWorld(world);
-  return 0;
+
+  // Windows loads no layout in a session without a desktop
+  return nTested ? 0 : 77;
 }

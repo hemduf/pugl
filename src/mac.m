@@ -1816,7 +1816,6 @@ puglGetKeyCharacter(PuglWorld* const world,
       CGEventSetFlags(
         source,
         flags | ((mods & PUGL_MOD_SHIFT) ? kCGEventFlagMaskShift : 0U) |
-          ((mods & PUGL_MOD_CAPS_LOCK) ? kCGEventFlagMaskAlphaShift : 0U) |
           ((mods & PUGL_MOD_ALT) ? kCGEventFlagMaskAlternate : 0U));
 
       NSEvent* const event = [NSEvent eventWithCGEvent:source];

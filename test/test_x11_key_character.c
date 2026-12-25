@@ -8,6 +8,7 @@
 #include <puglutil/test_utils.h>
 
 #include <pugl/pugl.h>
+#include <pugl/stub.h>
 
 #include <X11/X.h>
 #include <X11/XKBlib.h>
@@ -27,6 +28,94 @@ mappedCharacter(Display* const display,
   return (sym >= XK_space && sym <= XK_asciitilde) ? (uint32_t)sym : 0U;
 }
 
+static PuglStatus
+onEvent(PuglView* const view, const PuglEvent* const event)
+{
+  if (event->type == PUGL_KEY_PRESS) {
+    *(PuglKeyEvent*)puglGetHandle(view) = event->key;
+  }
+
+  return PUGL_SUCCESS;
+}
+
+/// Press a key as the server would, and return the key of the event
+static uint32_t
+pressKey(PuglView* const view, const uint32_t keycode, const unsigned state)
+{
+  PuglWorld* const world   = puglGetWorld(view);
+  Display* const   display = (Display*)puglGetNativeWorld(world);
+
+  XEvent event           = {0};
+  event.xkey.type        = KeyPress;
+  event.xkey.display     = display;
+  event.xkey.window      = (Window)puglGetNativeView(view);
+  event.xkey.root        = DefaultRootWindow(display);
+  event.xkey.same_screen = True;
+  event.xkey.keycode     = keycode;
+  event.xkey.state       = state;
+
+  PuglKeyEvent* const last = (PuglKeyEvent*)puglGetHandle(view);
+  last->keycode            = 0U;
+  XPutBackEvent(display, &event);
+  puglUpdate(world, 0.0);
+  assert(last->keycode == keycode);
+  return last->key;
+}
+
+/// Set what a key writes without and with shift
+static void
+mapKey(Display* const display,
+       const uint32_t keycode,
+       const KeySym   plain,
+       const KeySym   shifted)
+{
+  KeySym symbols[2] = {plain, shifted};
+  XChangeKeyboardMapping(display, (int)keycode, 2, symbols, 1);
+  XSync(display, False);
+
+  XEvent event = {0};
+  while (XCheckTypedEvent(display, MappingNotify, &event)) {
+    XRefreshKeyboardMapping(&event.xmapping);
+  }
+}
+
+/// Test characters that a US keyboard doesn't have, with a key that isn't used
+static void
+testOtherCharacters(PuglView* const view)
+{
+  PuglWorld* const world   = puglGetWorld(view);
+  Display* const   display = (Display*)puglGetNativeWorld(world);
+
+  uint32_t code = 255U;
+  while (code > 8U &&
+         XkbKeycodeToKeysym(display, (KeyCode)code, 0U, 0U) != NoSymbol) {
+    --code;
+  }
+
+  if (code <= 8U) {
+    printf("All keys are used\n");
+    return;
+  }
+
+  // The locale of this process is "C", where the string of e acute isn't UTF-8
+  mapKey(display, code, XK_eacute, XK_Eacute);
+  assert(puglGetKeyCharacter(world, code, 0U) == 0xE9U);
+  assert(puglGetKeyCharacter(world, code, PUGL_MOD_SHIFT) == 0xC9U);
+  assert(pressKey(view, code, 0U) == 0xE9U);
+  assert(pressKey(view, code, ShiftMask) == 0xE9U);
+  assert(pressKey(view, code, LockMask) == 0xE9U);
+
+  // Cyrillic ef
+  mapKey(display, code, 0x01000444U, 0x01000424U);
+  assert(puglGetKeyCharacter(world, code, 0U) == 0x0444U);
+  assert(puglGetKeyCharacter(world, code, PUGL_MOD_SHIFT) == 0x0424U);
+  assert(pressKey(view, code, 0U) == 0x0444U);
+  assert(pressKey(view, code, LockMask) == 0x0444U);
+
+  mapKey(display, code, NoSymbol, NoSymbol);
+  assert(!puglGetKeyCharacter(world, code, 0U));
+}
+
 int
 main(int argc, char** argv)
 {
@@ -38,12 +127,21 @@ main(int argc, char** argv)
   Display* const display = (Display*)puglGetNativeWorld(world);
   assert(display);
 
+  PuglKeyEvent last = {PUGL_NOTHING, 0U, 0.0, 0.0, 0.0, 0.0, 0.0, 0U, 0U, 0U};
+
+  PuglView* const view = puglNewView(world);
+  assert(view);
+  puglSetHandle(view, &last);
+  assert(!puglSetBackend(view, puglStubBackend()));
+  assert(!puglSetEventFunc(view, onEvent));
+  assert(!puglSetSizeHint(view, PUGL_DEFAULT_SIZE, 128, 128));
+  assert(!puglRealize(view));
+
   unsigned nLetters = 0U;
   unsigned nShifted = 0U;
   for (uint32_t code = 8U; code <= 255U; ++code) {
     const uint32_t plain   = puglGetKeyCharacter(world, code, 0U);
     const uint32_t shifted = puglGetKeyCharacter(world, code, PUGL_MOD_SHIFT);
-    const uint32_t caps = puglGetKeyCharacter(world, code, PUGL_MOD_CAPS_LOCK);
 
     // Every ASCII character of the map is what the key writes
     const uint32_t mapped        = mappedCharacter(display, code, 0U);
@@ -51,18 +149,21 @@ main(int argc, char** argv)
     assert(!mapped || plain == mapped);
     assert(!mapped || !mappedShifted || shifted == mappedShifted);
 
-    // Control, alt, and super change nothing
-    assert(puglGetKeyCharacter(
-             world, code, PUGL_MOD_CTRL | PUGL_MOD_ALT | PUGL_MOD_SUPER) ==
-           plain);
+    // The others change nothing
+    assert(puglGetKeyCharacter(world,
+                               code,
+                               PUGL_MOD_CTRL | PUGL_MOD_ALT | PUGL_MOD_SUPER |
+                                 PUGL_MOD_CAPS_LOCK) == plain);
 
-    // Caps lock is only for the letters
+    // The key of an event is the character that it writes without modifiers
+    if (plain > 0x20U && plain < 0x7FU) {
+      const uint32_t key = pressKey(view, code, ShiftMask | LockMask);
+      assert(key == plain || (key >= 0xE000U && key <= 0xF8FFU));
+    }
+
     if (plain >= 'a' && plain <= 'z') {
       assert(shifted == plain - 'a' + 'A');
-      assert(caps == shifted);
       ++nLetters;
-    } else if (plain && plain < 0x80U) {
-      assert(caps == plain);
     }
 
     nShifted += plain && shifted && plain != shifted;
@@ -85,6 +186,9 @@ main(int argc, char** argv)
   assert(!puglGetKeyCharacter(world, 256U, 0U));
   assert(!puglGetKeyCharacter(world, UINT32_MAX, 0U));
 
+  testOtherCharacters(view);
+
+  puglFreeView(view);
   puglFreeWorld(world);
   return 0;
 }
