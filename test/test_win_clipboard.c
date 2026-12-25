@@ -1,7 +1,8 @@
 // Copyright 2026 Pugl contributors
 // SPDX-License-Identifier: ISC
 
-// Tests that a copy replaces everything another application had copied
+// Tests that a copy replaces everything another application had copied, and
+// that it waits for an application that is using the clipboard
 
 #undef NDEBUG
 
@@ -11,6 +12,7 @@
 #include <windows.h>
 
 #include <assert.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 #include <wchar.h>
@@ -21,6 +23,19 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   (void)view;
   (void)event;
   return PUGL_SUCCESS;
+}
+
+// Open the clipboard, which other programs may also open after each change
+static void
+openClipboard(const HWND owner)
+{
+  bool opened = OpenClipboard(owner);
+  for (unsigned i = 0U; !opened && i < 100U; ++i) {
+    Sleep(20U);
+    opened = OpenClipboard(owner);
+  }
+
+  assert(opened);
 }
 
 static void
@@ -44,7 +59,7 @@ copyFormatted(const HWND owner, const UINT html)
   static const wchar_t text[]   = L"old";
   static const char    markup[] = "<b>old</b>";
 
-  assert(OpenClipboard(owner));
+  openClipboard(owner);
   assert(EmptyClipboard());
   give(CF_UNICODETEXT, text, sizeof(text));
   give(html, markup, sizeof(markup));
@@ -55,7 +70,7 @@ copyFormatted(const HWND owner, const UINT html)
 static void
 checkText(const wchar_t* const expected)
 {
-  assert(OpenClipboard(NULL));
+  openClipboard(NULL);
 
   const HANDLE mem = GetClipboardData(CF_UNICODETEXT);
   assert(mem);
@@ -82,6 +97,50 @@ checkCopy(PuglView* const      view,
   assert(!IsClipboardFormatAvailable(html));
   assert(GetClipboardOwner() == (HWND)puglGetNativeView(view));
   checkText(expected);
+}
+
+typedef struct {
+  HANDLE opened;
+  DWORD  duration;
+} Holder;
+
+// Hold the clipboard for a moment, as a clipboard manager does after each copy
+static DWORD WINAPI
+holdClipboard(void* const data)
+{
+  const Holder* const holder = (const Holder*)data;
+  const HWND          hwnd   = CreateWindowExW(
+    0, L"STATIC", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+
+  assert(hwnd);
+  openClipboard(hwnd);
+  assert(SetEvent(holder->opened));
+  Sleep(holder->duration);
+  assert(CloseClipboard());
+  assert(DestroyWindow(hwnd));
+  return 0;
+}
+
+// Copy while another thread holds the clipboard, and return the result
+static PuglStatus
+copyWhileHeld(PuglView* const view, const UINT html, const DWORD duration)
+{
+  Holder holder = {CreateEventW(NULL, TRUE, FALSE, NULL), duration};
+  assert(holder.opened);
+
+  copyFormatted((HWND)puglGetNativeView(view), html);
+
+  const HANDLE thread = CreateThread(NULL, 0, holdClipboard, &holder, 0, NULL);
+  assert(thread);
+  assert(WaitForSingleObject(holder.opened, 10000) == WAIT_OBJECT_0);
+
+  const PuglStatus st =
+    puglSetClipboard(view, PUGL_CLIPBOARD_GENERAL, "text/plain", "new", 3U);
+
+  assert(WaitForSingleObject(thread, 10000) == WAIT_OBJECT_0);
+  CloseHandle(thread);
+  CloseHandle(holder.opened);
+  return st;
 }
 
 int
@@ -113,6 +172,16 @@ main(void)
   assert(
     puglSetClipboard(view, PUGL_CLIPBOARD_GENERAL, "image/png", "new", 3U) ==
     PUGL_UNSUPPORTED);
+  assert(IsClipboardFormatAvailable(html));
+  checkText(L"old");
+
+  // A copy waits for an application that holds the clipboard for a moment
+  assert(!copyWhileHeld(view, html, 20U));
+  assert(!IsClipboardFormatAvailable(html));
+  checkText(L"new");
+
+  // A copy that fails leaves the clipboard as it was
+  assert(copyWhileHeld(view, html, 1000U));
   assert(IsClipboardFormatAvailable(html));
   checkText(L"old");
 

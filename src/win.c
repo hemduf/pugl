@@ -1736,6 +1736,21 @@ puglRejectOffer(PuglView* const                 view,
   return PUGL_BAD_PARAMETER;
 }
 
+/// Open the clipboard, waiting up to 0.25 s since others may have locked it
+static bool
+openClipboard(const HWND hwnd)
+{
+  static const unsigned maxTries = 16U;
+
+  bool opened = OpenClipboard(hwnd);
+  for (unsigned i = 1U; !opened && i < maxTries; ++i) {
+    Sleep(5U);
+    opened = OpenClipboard(hwnd);
+  }
+
+  return opened;
+}
+
 const void*
 puglGetClipboard(PuglView* const     view,
                  const PuglClipboard clipboard,
@@ -1753,17 +1768,7 @@ puglGetClipboard(PuglView* const     view,
     return NULL;
   }
 
-  // Try to open the clipboard several times since others may have locked it
-  BOOL                  opened    = FALSE;
-  static const unsigned max_tries = 16U;
-  for (unsigned i = 0U; !opened && i < max_tries; ++i) {
-    opened = OpenClipboard(impl->hwnd);
-    if (!opened) {
-      Sleep(0);
-    }
-  }
-
-  if (!opened) {
+  if (!openClipboard(impl->hwnd)) {
     return NULL;
   }
 
@@ -1827,7 +1832,7 @@ puglSetClipboard(PuglView* const     view,
 
   // Replace everything on the clipboard, including the formats we don't set
   st = PUGL_UNKNOWN_ERROR;
-  if (OpenClipboard(impl->hwnd)) {
+  if (openClipboard(impl->hwnd)) {
     if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem)) {
       mem = NULL; // Now owned by the system
       st  = PUGL_SUCCESS;
