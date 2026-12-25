@@ -2287,8 +2287,13 @@ puglUnrealize(PuglView* const view)
 PuglStatus
 puglReconfigure(PuglView* const view)
 {
-  if (view->impl->window) {
-    [view->impl->window setStyleMask:getWindowStyleMask(view)];
+  NSWindow* const window = view->impl->window;
+  if (window) {
+    // Only a full screen transition may change the full screen flag
+    const NSWindowStyleMask fullScreen =
+      [window styleMask] & NSWindowStyleMaskFullScreen;
+
+    [window setStyleMask:getWindowStyleMask(view) | fullScreen];
   }
 
   for (unsigned i = 0U; i < PUGL_NUM_SIZE_HINTS; ++i) {
