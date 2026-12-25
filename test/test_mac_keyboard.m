@@ -83,6 +83,7 @@ typedef struct {
   NSView*            parent;
   NSAutoreleasePool* callbackPool;
   PuglTextEvent      lastText;
+  PuglKeyEvent       lastKey;
 } TestState;
 
 static const char stateKey = 0;
@@ -160,9 +161,11 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   switch (event->type) {
   case PUGL_KEY_PRESS:
     ++state->presses;
+    state->lastKey = event->key;
     break;
   case PUGL_KEY_RELEASE:
     ++state->releases;
+    state->lastKey = event->key;
     break;
   case PUGL_TEXT:
     ++state->text;
@@ -301,6 +304,69 @@ testKeypadText(PuglWorld* const world, NSView* const parent)
   CHECK(state.interpretations == 2U);
 
   CHECK([window makeFirstResponder:parent]);
+  puglFreeView(state.view);
+}
+
+// An event as the system makes it, so AppKit gives its characters from the
+// current layout, whatever it is.  It is never posted.
+static NSEvent*
+layoutEvent(const NSEventType          type,
+            const NSEventModifierFlags modifiers,
+            const unsigned short       keyCode)
+{
+  const CGEventRef source =
+    CGEventCreateKeyboardEvent(NULL, keyCode, type == NSEventTypeKeyDown);
+  CHECK(source);
+
+  const CGEventFlags keyFlags =
+    CGEventGetFlags(source) &
+    (kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad);
+  CGEventSetFlags(source, keyFlags | (CGEventFlags)modifiers);
+
+  NSEvent* const event = [NSEvent eventWithCGEvent:source];
+  CFRelease(source);
+  CHECK(event);
+  return event;
+}
+
+// The key is the unshifted character, so it is the same with and without Shift,
+// and a release has the key of its press when Shift is released first.
+static void
+testShiftedKeys(PuglWorld* const world, NSView* const parent)
+{
+  TestState     state      = {0};
+  NSView* const native     = newEmbeddedView(world, parent, &state);
+  unsigned      nDifferent = 0U;
+
+  // Every key except the modifiers, with the dead keys and the function keys
+  for (unsigned short code = 0U; code <= 0x7FU; ++code) {
+    if (code >= 0x36U && code <= 0x3FU) {
+      continue;
+    }
+
+    NSEvent* const plain = layoutEvent(NSEventTypeKeyDown, 0U, code);
+    NSEvent* const shifted =
+      layoutEvent(NSEventTypeKeyDown, NSEventModifierFlagShift, code);
+
+    [native keyDown:plain];
+    const uint32_t key = state.lastKey.key;
+    CHECK(!key == ![[plain charactersIgnoringModifiers] length]);
+
+    [native keyDown:shifted];
+    CHECK(state.lastKey.key == key);
+    CHECK(state.lastKey.state & PUGL_MOD_SHIFT);
+    [native keyUp:layoutEvent(NSEventTypeKeyUp, 0U, code)];
+    CHECK(state.lastKey.key == key);
+    [native
+      keyUp:layoutEvent(NSEventTypeKeyUp, NSEventModifierFlagShift, code)];
+    CHECK(state.lastKey.key == key);
+
+    nDifferent += ![[[plain characters] lowercaseString]
+      isEqualToString:[[shifted characters] lowercaseString]];
+  }
+
+  // Digits and punctuation, at least, have another character with Shift
+  CHECK(nDifferent >= 10U);
   puglFreeView(state.view);
 }
 
@@ -445,6 +511,7 @@ main(void)
   testTextRetirement(world, parent, true);
   testKeypadText(world, parent);
   testSupplementaryText(world, parent);
+  testShiftedKeys(world, parent);
 
   // Multi-character insertion stops when the first text callback retires the
   // view.  A retained, retired wrapper safely ignores subsequent native input.
