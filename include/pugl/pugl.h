@@ -1165,10 +1165,22 @@ typedef enum {
   PUGL_DARK_FRAME,            ///< True if window frame should be dark
   PUGL_ACCEPT_DROP,           ///< True if view accepts dropped data
   PUGL_CONTINUOUS,            ///< True if view should be continuously rendered
+
+  /**
+     Maximum size in bytes of a text read from the general clipboard.
+
+     The size is the one of the text in UTF-8, without a terminator.  A larger
+     text is refused by puglGetClipboard() before any memory is allocated for
+     it.  Unlike other hints, this one can change at any time.  The default is
+     #PUGL_DONT_CARE, for no maximum.
+
+     Only Windows uses this for now, other systems ignore it.
+  */
+  PUGL_MAX_CLIPBOARD_TEXT,
 } PuglViewHint;
 
 /// The number of #PuglViewHint values
-#define PUGL_NUM_VIEW_HINTS 22U
+#define PUGL_NUM_VIEW_HINTS 23U
 
 /// A special view hint value
 typedef enum {
@@ -1369,7 +1381,8 @@ puglSetEventFunc(PuglView* view, PuglEventFunc eventFunc);
 /**
    Set a hint to configure view properties.
 
-   This only has an effect when called before puglRealize().
+   This only has an effect when called before puglRealize(), except for
+   #PUGL_MAX_CLIPBOARD_TEXT.
 */
 PUGL_API PuglStatus
 puglSetViewHint(PuglView* view, PuglViewHint hint, int value);
@@ -1929,6 +1942,9 @@ puglSetClipboard(PuglView*     view,
 
    This gets the system clipboard contents, which may have been set with
    puglSetClipboard() or copied from another application.
+
+   If the contents are a text larger than #PUGL_MAX_CLIPBOARD_TEXT, then null
+   is returned and `len` is set to the size of that text.
 
    @param view The view.
    @param clipboard Clipboard to get data from.

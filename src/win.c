@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <windowsx.h>
 
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -101,18 +102,54 @@ puglArgStringFree(ArgStringChar* const utf8)
 
 #endif
 
-static char*
-puglWideCharToUtf8(const wchar_t* const wstr, size_t* len)
+/// The size of a text, without its terminator
+typedef struct {
+  size_t units; ///< Number of UTF-16 code units
+  size_t bytes; ///< Number of bytes in UTF-8
+} PuglWinTextSize;
+
+/// Measure a text that ends at its terminator, or after `maxUnits`
+static PuglWinTextSize
+puglMeasureText(const wchar_t* const wstr, const size_t maxUnits)
 {
-  int n = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, NULL, 0, NULL, NULL);
-  if (n > 0) {
-    char* result = (char*)calloc((size_t)n, sizeof(char));
-    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, result, n, NULL, NULL);
-    *len = (size_t)n - 1;
-    return result;
+  PuglWinTextSize size = {0U, 0U};
+  while (size.units < maxUnits && wstr[size.units]) {
+    const wchar_t c = wstr[size.units++];
+    if (c < 0x80) {
+      size.bytes += 1U;
+    } else if (c < 0x800) {
+      size.bytes += 2U;
+    } else if (IS_HIGH_SURROGATE(c) && size.units < maxUnits &&
+               IS_LOW_SURROGATE(wstr[size.units])) {
+      size.bytes += 4U;
+      ++size.units;
+    } else {
+      size.bytes += 3U; // Windows writes U+FFFD for a lone surrogate
+    }
   }
 
-  return NULL;
+  return size;
+}
+
+/// Convert a text of at most INT_MAX bytes, returning null on failure
+static char*
+puglWideCharToUtf8(const wchar_t* const wstr, const PuglWinTextSize size)
+{
+  char* const result = (char*)calloc(size.bytes + 1U, sizeof(char));
+  if (result && size.units &&
+      WideCharToMultiByte(CP_UTF8,
+                          0,
+                          wstr,
+                          (int)size.units,
+                          result,
+                          (int)size.bytes,
+                          NULL,
+                          NULL) != (int)size.bytes) {
+    free(result);
+    return NULL;
+  }
+
+  return result;
 }
 
 static PuglStatus
@@ -1865,6 +1902,8 @@ puglGetClipboard(PuglView* const     view,
 {
   PuglInternals* const impl = view->impl;
 
+  *len = 0U;
+
   if (clipboard == PUGL_CLIPBOARD_DRAG) {
     *len = impl->droppedUrisLen;
     return impl->droppedUris;
@@ -1886,12 +1925,25 @@ puglGetClipboard(PuglView* const     view,
   }
 
   free(impl->clipboard.data);
-  impl->clipboard.data = puglWideCharToUtf8(wstr, &impl->clipboard.len);
+  impl->clipboard.data = NULL;
+  impl->clipboard.len  = 0U;
+
+  // Measure the text before allocating memory for it
+  const int             hint = view->hints[PUGL_MAX_CLIPBOARD_TEXT];
+  const size_t          max  = (size_t)((hint >= 0) ? hint : INT_MAX);
+  const PuglWinTextSize size =
+    puglMeasureText(wstr, GlobalSize(mem) / sizeof(wchar_t));
+
+  if (size.bytes > max) {
+    *len = size.bytes;
+  } else {
+    impl->clipboard.data = puglWideCharToUtf8(wstr, size);
+    impl->clipboard.len  = impl->clipboard.data ? size.bytes : 0U;
+    *len                 = impl->clipboard.len;
+  }
 
   GlobalUnlock(mem);
   CloseClipboard();
-
-  *len = impl->clipboard.len;
   return impl->clipboard.data;
 }
 

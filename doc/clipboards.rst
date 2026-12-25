@@ -165,3 +165,24 @@ using :func:`puglPaste`:
 
 This will result in a :enumerator:`PUGL_DATA_OFFER` event being sent as above,
 which must be accepted to ultimately receive the data in the desired data type.
+
+Another application can copy a text of any size.
+To limit the memory that a paste can take,
+set :enumerator:`PUGL_MAX_CLIPBOARD_TEXT` to a number of bytes:
+
+.. code-block:: c
+
+   puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, 1024 * 1024);
+
+For a larger text, :func:`puglGetClipboard` then returns null,
+and sets the length to the size of the text:
+
+.. code-block:: c
+
+   size_t      len  = 0;
+   const void* data = puglGetClipboard(view, clipboard, typeIndex, &len);
+   if (!data && len) {
+     fprintf(stderr, "The text is too large (%zu bytes)\n", len);
+   }
+
+Only Windows uses this for now, other systems ignore it.

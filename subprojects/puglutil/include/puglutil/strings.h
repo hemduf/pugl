@@ -321,6 +321,8 @@ viewHintString(const PuglViewHint hint)
     return "ACCEPT_DROP";
   case PUGL_CONTINUOUS:
     return "CONTINUOUS";
+  case PUGL_MAX_CLIPBOARD_TEXT:
+    return "MAX_CLIPBOARD_TEXT";
   }
 
   return "?";

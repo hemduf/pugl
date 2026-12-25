@@ -11,6 +11,7 @@
 #include <pugl/stub.h>
 
 #include <assert.h>
+#include <limits.h>
 
 static PuglStatus
 onEvent(PuglView* view, const PuglEvent* event)
@@ -59,6 +60,17 @@ main(void)
          PUGL_BAD_PARAMETER);
   assert(puglSetViewHint(view, PUGL_SWAP_INTERVAL, PUGL_DONT_CARE) ==
          PUGL_BAD_PARAMETER);
+
+  // Check the maximum size of a text from the clipboard
+  assert(puglGetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT) == PUGL_DONT_CARE);
+  assert(puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, -2) ==
+         PUGL_BAD_PARAMETER);
+  assert(puglGetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT) == PUGL_DONT_CARE);
+  assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, 0));
+  assert(puglGetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT) == 0);
+  assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, INT_MAX));
+  assert(puglGetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT) == INT_MAX);
+  assert(!puglSetViewHint(view, PUGL_MAX_CLIPBOARD_TEXT, PUGL_DONT_CARE));
 
   // Realize view and print all hints for debugging convenience
   assert(!puglRealize(view));

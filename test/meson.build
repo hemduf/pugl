@@ -369,6 +369,19 @@ if platform == 'win'
     is_parallel: false,
     suite: 'unit',
   )
+
+  test(
+    'win_clipboard_limit',
+    executable(
+      'test_win_clipboard_limit',
+      'test_win_clipboard_limit.c',
+      c_args: test_c_args + platform_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    is_parallel: false,
+    suite: 'unit',
+  )
 endif
 
 # Tests that need an OpenGL backend (on KMS, a display: see gl_suites)
