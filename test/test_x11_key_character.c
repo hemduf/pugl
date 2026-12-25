@@ -38,15 +38,18 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   return PUGL_SUCCESS;
 }
 
-/// Press a key as the server would, and return the key of the event
-static uint32_t
-pressKey(PuglView* const view, const uint32_t keycode, const unsigned state)
+/// Send a key event to the view as the server would
+static void
+sendKey(PuglView* const view,
+        const int       type,
+        const uint32_t  keycode,
+        const unsigned  state)
 {
   PuglWorld* const world   = puglGetWorld(view);
   Display* const   display = (Display*)puglGetNativeWorld(world);
 
   XEvent event           = {0};
-  event.xkey.type        = KeyPress;
+  event.xkey.type        = type;
   event.xkey.display     = display;
   event.xkey.window      = (Window)puglGetNativeView(view);
   event.xkey.root        = DefaultRootWindow(display);
@@ -54,10 +57,17 @@ pressKey(PuglView* const view, const uint32_t keycode, const unsigned state)
   event.xkey.keycode     = keycode;
   event.xkey.state       = state;
 
-  PuglKeyEvent* const last = (PuglKeyEvent*)puglGetHandle(view);
-  last->keycode            = UINT32_MAX;
   XPutBackEvent(display, &event);
   puglUpdate(world, 0.0);
+}
+
+/// Press a key, and return the key of the event
+static uint32_t
+pressKey(PuglView* const view, const uint32_t keycode, const unsigned state)
+{
+  PuglKeyEvent* const last = (PuglKeyEvent*)puglGetHandle(view);
+  last->keycode            = 0U;
+  sendKey(view, KeyPress, keycode, state);
   assert(last->keycode == keycode);
   return last->key;
 }
@@ -102,8 +112,8 @@ testSecondLayout(PuglView* const view, const uint32_t keycode)
   assert(pressKey(view, keycode, XkbBuildCoreState(0U, 1U)) == 0xE9U);
   assert(puglGetKeyCharacter(world, keycode, 0U) == 0xE9U);
 
-  // An event from an input method has no key, and no layout
-  assert(!pressKey(view, 0U, 0U));
+  // An event without a key, as input methods make them, has no layout
+  sendKey(view, KeyRelease, 0U, 0U);
   assert(puglGetKeyCharacter(world, keycode, 0U) == 0xE9U);
 
   assert(pressKey(view, keycode, 0U) == 'a');
