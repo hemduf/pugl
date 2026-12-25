@@ -825,6 +825,32 @@ getModifiers(const NSEvent* const ev)
           ((modifierFlags & (1U << 16U)) ? PUGL_MOD_CAPS_LOCK : 0));
 }
 
+/// Return the characters of a key as if no modifier was pressed.
+/// AppKit keeps Shift applied in charactersIgnoringModifiers, so read them from
+/// a copy of the event without Shift.  Unlike charactersByApplyingModifiers,
+/// this gives what a press without Shift gives for dead and function keys too.
+static NSString*
+unmodifiedCharacters(NSEvent* const ev)
+{
+  if ([ev modifierFlags] & NSEventModifierFlagShift) {
+    const CGEventRef source = [ev CGEvent];
+    const CGEventRef copy   = source ? CGEventCreateCopy(source) : NULL;
+    if (copy) {
+      CGEventSetFlags(
+        copy,
+        (CGEventFlags)((uint64_t)CGEventGetFlags(copy) &
+                       ~(uint64_t)kCGEventFlagMaskShift));
+      NSEvent* const plain = [NSEvent eventWithCGEvent:copy];
+      CFRelease(copy);
+      if (plain) {
+        return [plain charactersIgnoringModifiers];
+      }
+    }
+  }
+
+  return [ev charactersIgnoringModifiers];
+}
+
 static PuglKey
 keySymToSpecial(const NSEvent* const ev)
 {
@@ -1200,7 +1226,7 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
   const NSPoint   wloc  = [self eventLocation:event];
   const NSPoint   rloc  = [NSEvent mouseLocation];
   const PuglKey   spec  = keySymToSpecial(event);
-  const NSString* chars = [event charactersIgnoringModifiers];
+  const NSString* chars = unmodifiedCharacters(event);
   const char*     str   = [[chars lowercaseString] UTF8String];
   const uint32_t  code  = (spec ? spec : puglDecodeUTF8((const uint8_t*)str));
 
@@ -1247,7 +1273,7 @@ handleCrossing(PuglWrapperView* view, NSEvent* event, const PuglEventType type)
   const NSPoint   wloc  = [self eventLocation:event];
   const NSPoint   rloc  = [NSEvent mouseLocation];
   const PuglKey   spec  = keySymToSpecial(event);
-  const NSString* chars = [event charactersIgnoringModifiers];
+  const NSString* chars = unmodifiedCharacters(event);
   const char*     str   = [[chars lowercaseString] UTF8String];
   const uint32_t  code  = (spec ? spec : puglDecodeUTF8((const uint8_t*)str));
 
@@ -1765,6 +1791,51 @@ PuglNativeWorld
 puglGetNativeWorld(PuglWorld* world)
 {
   return world->impl->app;
+}
+
+uint32_t
+puglGetKeyCharacter(PuglWorld* const world,
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  (void)world;
+
+  uint32_t character = 0U;
+  @autoreleasepool {
+    // Make the event that the system would send, which is never posted
+    const CGEventRef source =
+      keycode <= 0x7FU
+        ? CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, true)
+        : NULL;
+
+    if (source) {
+      const CGEventFlags flags =
+        CGEventGetFlags(source) &
+        (kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad);
+
+      CGEventSetFlags(
+        source,
+        flags | ((mods & PUGL_MOD_SHIFT) ? kCGEventFlagMaskShift : 0U) |
+          ((mods & PUGL_MOD_ALT) ? kCGEventFlagMaskAlternate : 0U));
+
+      NSEvent* const event = [NSEvent eventWithCGEvent:source];
+      CFRelease(source);
+
+      // Modifier keys have an event of another type, without characters
+      const NSString* const characters =
+        [event type] == NSEventTypeKeyDown ? [event characters] : nil;
+
+      const NSUInteger length = [characters length];
+      if (length == 1U ||
+          (length == 2U && CFStringIsSurrogateHighCharacter(
+                             [characters characterAtIndex:0U]))) {
+        character = puglFilterKeyCharacter(
+          puglDecodeUTF8((const uint8_t*)[characters UTF8String]));
+      }
+    }
+  }
+
+  return character;
 }
 
 double

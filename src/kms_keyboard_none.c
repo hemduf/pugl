@@ -33,6 +33,14 @@ puglKmsKeyboardMods(const PuglWorld* const PUGL_UNUSED(world))
   return 0U;
 }
 
+uint32_t
+puglKmsKeyCharacter(const PuglWorld* const PUGL_UNUSED(world),
+                    const uint32_t         PUGL_UNUSED(keycode),
+                    const PuglMods         PUGL_UNUSED(mods))
+{
+  return 0U;
+}
+
 void
 puglKmsResetKeyboard(PuglWorld* const PUGL_UNUSED(world))
 {}

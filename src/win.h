@@ -11,11 +11,14 @@
 #include <windows.h>
 
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef PIXELFORMATDESCRIPTOR PuglWinPFD;
 
 struct PuglWorldInternalsImpl {
-  double timerFrequency;
+  double   timerFrequency;
+  HKL      keyLayout;             ///< Layout of keyCharacters, or null
+  uint32_t keyCharacters[128][4]; ///< By scan code and level, see win.c
 };
 
 struct PuglInternalsImpl {

@@ -628,6 +628,82 @@ puglDecodeUTF16(const wchar_t* buf, const int len)
   return c0;
 }
 
+/// The modifiers that select what a key writes
+typedef enum {
+  KEY_LEVEL_SHIFT = 1U << 0U,
+  KEY_LEVEL_ALTGR = 1U << 1U,
+} PuglWinKeyLevelFlag;
+
+static uint32_t
+readKeyCharacter(const HKL      layout,
+                 const UINT     vkey,
+                 const uint32_t keycode,
+                 const unsigned level)
+{
+  BYTE keyboardState[256] = PUGL_INIT_STRUCT;
+  if (level & KEY_LEVEL_SHIFT) {
+    keyboardState[VK_SHIFT] = 0x80U;
+  }
+
+  if (level & KEY_LEVEL_ALTGR) {
+    // Windows treats AltGr as both control and alt
+    keyboardState[VK_CONTROL] = 0x80U;
+    keyboardState[VK_MENU]    = 0x80U;
+  }
+
+  wchar_t   buf[5] = PUGL_INIT_STRUCT;
+  const int n =
+    ToUnicodeEx(vkey, keycode, keyboardState, buf, 4, 1U << 2U, layout);
+
+  if (n < 0) {
+    // Take the dead key back, since Windows before 10 1607 ignores the flag
+    ToUnicodeEx(vkey, keycode, keyboardState, buf, 4, 1U << 2U, layout);
+    return 0U;
+  }
+
+  // A surrogate pair is one character
+  return (n == 1 || (n == 2 && IS_SURROGATE_PAIR(buf[0], buf[1])))
+           ? puglDecodeUTF16(buf, n)
+           : 0U;
+}
+
+/// Read what all the keys write on the current layout, if not already known
+static bool
+updateKeyCharacters(PuglWorldInternals* const impl)
+{
+  const HKL layout = GetKeyboardLayout(0);
+  if (impl->keyLayout == layout) {
+    return true;
+  }
+
+  // When a dead key waits for the next key, then all answers have its accent.
+  // This is why the characters are kept, and read when there is none.
+  if (readKeyCharacter(layout, VK_SPACE, 0x39U, 0U) != ' ') {
+    return false;
+  }
+
+  for (uint32_t code = 0U; code < 128U; ++code) {
+    const UINT vkey = MapVirtualKeyEx(code, MAPVK_VSC_TO_VK, layout);
+    for (unsigned level = 0U; level < 4U; ++level) {
+      impl->keyCharacters[code][level] =
+        vkey ? readKeyCharacter(layout, vkey, code, level) : 0U;
+    }
+  }
+
+  impl->keyLayout = layout;
+  return true;
+}
+
+static uint32_t
+getKeyCharacter(PuglWorldInternals* const impl,
+                const uint32_t            keycode,
+                const unsigned            level)
+{
+  return (keycode < 128U && updateKeyCharacters(impl))
+           ? impl->keyCharacters[keycode][level]
+           : 0U;
+}
+
 static void
 initKeyEvent(PuglKeyEvent* event,
              PuglView*     view,
@@ -666,12 +742,19 @@ initKeyEvent(PuglKeyEvent* event,
     event->key   = (uint32_t)special;
     event->state = puglFilterMods(event->state, special);
   } else if (!dead) {
-    // Translate unshifted key
-    BYTE    keyboardState[256] = PUGL_INIT_STRUCT;
-    wchar_t buf[5]             = PUGL_INIT_STRUCT;
+    // Translate unshifted key, from the layout if possible, because ToUnicode()
+    // applies a dead key that waits for the next key
+    if (!ext && vkey == MapVirtualKey(scode, MAPVK_VSC_TO_VK)) {
+      event->key = getKeyCharacter(view->world->impl, scode, 0U);
+    }
 
-    event->key = puglDecodeUTF16(
-      buf, ToUnicode(vkey, vcode, keyboardState, buf, 4, 1 << 2));
+    if (!event->key) {
+      BYTE    keyboardState[256] = PUGL_INIT_STRUCT;
+      wchar_t buf[5]             = PUGL_INIT_STRUCT;
+
+      event->key = puglDecodeUTF16(
+        buf, ToUnicode(vkey, vcode, keyboardState, buf, 4, 1 << 2));
+    }
   }
 }
 
@@ -700,6 +783,18 @@ initCharEvent(PuglEvent* event, PuglView* view, WPARAM wParam, LPARAM lParam)
         CP_UTF8, 0, utf16, 2, event->text.string, 8, NULL, NULL)) {
     memset(event->text.string, 0, 8);
   }
+}
+
+uint32_t
+puglGetKeyCharacter(PuglWorld* const world,
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  return puglFilterKeyCharacter(
+    getKeyCharacter(world->impl,
+                    keycode,
+                    ((mods & PUGL_MOD_SHIFT) ? KEY_LEVEL_SHIFT : 0U) |
+                      ((mods & PUGL_MOD_ALT) ? KEY_LEVEL_ALTGR : 0U)));
 }
 
 static bool

@@ -18,6 +18,7 @@
 #include <pugl/pugl.h>
 
 #include <X11/X.h>
+#include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xregion.h>
@@ -212,6 +213,16 @@ puglAllocWorldInternals(void)
   return (PuglWorldInternals*)calloc(1, sizeof(PuglWorldInternals));
 }
 
+/// Read the current layout, which key events have in their state
+static void
+updateKeyGroup(PuglWorldInternals* const impl)
+{
+  XkbStateRec state = PUGL_INIT_STRUCT;
+  if (!XkbGetState(impl->display, XkbUseCoreKbd, &state)) {
+    impl->keyGroup = XkbBuildCoreState(0U, state.group);
+  }
+}
+
 PuglStatus
 puglInitWorldInternals(PuglWorld* const world, const PuglWorldFlags flags)
 {
@@ -305,6 +316,8 @@ puglInitWorldInternals(PuglWorld* const world, const PuglWorldFlags flags)
     impl->xim = XOpenIM(display, NULL, NULL, NULL);
   }
 
+  updateKeyGroup(impl);
+
   impl->activeWindow = puglX11GetActiveWindow(world);
   XrmInitialize();
   initXSync(impl);
@@ -317,6 +330,52 @@ PuglNativeWorld
 puglGetNativeWorld(PuglWorld* const world)
 {
   return world->impl->display;
+}
+
+/// Return the character of the key of an event, or zero if there is none
+static uint32_t
+lookupCharacter(XKeyEvent* const event, KeySym* const sym)
+{
+  char      str[8] = PUGL_INIT_STRUCT;
+  const int len    = XLookupString(event, str, sizeof(str) - 1, sym, NULL);
+
+  // The string of a dead key is its accent, which it doesn't write
+  const KeySym s = *sym;
+  if ((s & ~(KeySym)0xFFU) == 0xFE00U) {
+    return 0U;
+  }
+
+  // Read the symbol itself if possible, since the string depends on the locale
+  if ((s >= 0x20U && s <= 0x7EU) || (s >= 0xA0U && s <= 0xFFU)) {
+    return (uint32_t)s;
+  }
+
+  if ((s & 0xFF000000U) == 0x01000000U) {
+    return (uint32_t)(s & 0x00FFFFFFU);
+  }
+
+  const uint32_t c = (len > 0) ? puglDecodeUTF8((const uint8_t*)str) : 0U;
+  return (c == 0xFFFDU) ? 0U : c;
+}
+
+uint32_t
+puglGetKeyCharacter(PuglWorld* const world,
+                    const uint32_t   keycode,
+                    const PuglMods   mods)
+{
+  if (keycode < 8U || keycode > 255U) {
+    return 0U;
+  }
+
+  XKeyEvent event = PUGL_INIT_STRUCT;
+  event.type      = KeyPress;
+  event.display   = world->impl->display;
+  event.keycode   = keycode;
+  event.state     = world->impl->keyGroup |
+                    ((mods & PUGL_MOD_SHIFT) ? (unsigned)ShiftMask : 0U);
+
+  KeySym sym = 0;
+  return puglFilterKeyCharacter(lookupCharacter(&event, &sym));
 }
 
 double
@@ -1048,23 +1107,29 @@ translateKey(PuglView* const view, XEvent* const xevent, PuglEvent* const event)
 
   event->key.keycode = xevent->xkey.keycode;
 
-  // Mask off the control and shift bits to get the lowercase "main" symbol
+  // Remember the layout, which an event from an input method doesn't have
+  if (xevent->xkey.keycode) {
+    view->world->impl->keyGroup =
+      XkbBuildCoreState(0U, XkbGroupForCoreState(state));
+  }
+
+  // Mask off the control, shift, and lock bits to get the lowercase "main"
+  // symbol
   xevent->xkey.state =
-    xevent->xkey.state & ~(unsigned)(ControlMask | ShiftMask);
+    xevent->xkey.state & ~(unsigned)(ControlMask | ShiftMask | LockMask);
 
   // Lookup unshifted key
-  char          ustr[8] = PUGL_INIT_STRUCT;
-  KeySym        sym     = 0;
-  const int     ufound  = XLookupString(&xevent->xkey, ustr, 8, &sym, NULL);
-  const PuglKey special = keySymToSpecial(sym);
+  KeySym         sym       = 0;
+  const uint32_t character = lookupCharacter(&xevent->xkey, &sym);
+  const PuglKey  special   = keySymToSpecial(sym);
   if (special) {
     event->key.state = puglFilterMods(event->key.state, special);
     event->key.key   = special;
-  } else if (ufound > 0) {
-    event->key.key = puglDecodeUTF8((const uint8_t*)ustr);
+  } else {
+    event->key.key = character;
   }
 
-  if (xevent->type == KeyPress && !filter && (!special || ufound > 0) &&
+  if (xevent->type == KeyPress && !filter && (!special || character) &&
       view->impl->xic) {
     // Lookup shifted key for possible text event
     xevent->xkey.state = state;
@@ -1632,6 +1697,10 @@ translateEvent(PuglView* const view, XEvent xevent)
   case FocusOut:
     event.type = (xevent.type == FocusIn) ? PUGL_FOCUS_IN : PUGL_FOCUS_OUT;
     event.focus.mode = PUGL_CROSSING_NORMAL;
+    if (xevent.type == FocusIn) {
+      updateKeyGroup(view->world->impl);
+    }
+
     if (xevent.xfocus.mode == NotifyGrab) {
       event.focus.mode = PUGL_CROSSING_GRAB;
     } else if (xevent.xfocus.mode == NotifyUngrab) {

@@ -143,6 +143,18 @@ puglStoreSizeHint(PuglView* const    view,
 }
 
 uint32_t
+puglFilterKeyCharacter(const uint32_t character)
+{
+  // Skip controls, the replacement character, and the private characters that
+  // some platforms use for keys like the arrows
+  return (character < 0x20U || (character >= 0x7FU && character < 0xA0U) ||
+          (character >= 0xE000U && character <= 0xF8FFU) ||
+          character == 0xFFFDU || character > 0x10FFFFU)
+           ? 0U
+           : character;
+}
+
+uint32_t
 puglDecodeUTF8(const uint8_t* buf)
 {
 #define FAIL_IF(cond) \

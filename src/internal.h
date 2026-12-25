@@ -64,6 +64,10 @@ puglApplyViewString(PuglView* view, PuglStringHint key, const char* value);
 uint32_t
 puglDecodeUTF8(const uint8_t* buf);
 
+/// Return `character`, or zero if it isn't one that a key can write
+uint32_t
+puglFilterKeyCharacter(uint32_t character);
+
 /// Return `state` with any flags related to `key` removed
 PUGL_CONST_FUNC PuglMods
 puglFilterMods(PuglMods state, PuglKey key);

@@ -89,6 +89,7 @@ struct PuglWorldInternalsImpl {
   XIM          xim;
   double       scaleFactor;
   Window       activeWindow;
+  unsigned     keyGroup; ///< Current layout, as the state of an event
   PuglTimer*   timers;
   size_t       numTimers;
   XID          serverTimeCounter;
