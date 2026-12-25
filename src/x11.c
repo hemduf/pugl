@@ -2497,13 +2497,14 @@ puglGetClipboard(PuglView* const     view,
   Display* const          display = view->world->impl->display;
   PuglX11Clipboard* const board   = getX11Clipboard(view, clipboard);
 
+  *len = 0U;
+
   if (typeIndex != board->acceptedFormatIndex) {
     return NULL;
   }
 
   const Window owner = XGetSelectionOwner(display, board->selection);
   if (!owner || owner != board->source) {
-    *len = 0;
     return NULL;
   }
 

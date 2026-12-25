@@ -491,9 +491,11 @@ enum class ViewHint {
   darkFrame,           ///< @copydoc PUGL_DARK_FRAME
   acceptDrop,          ///< @copydoc PUGL_ACCEPT_DROP
   continuous,          ///< @copydoc PUGL_CONTINUOUS
+  maxClipboardText,    ///< @copydoc PUGL_MAX_CLIPBOARD_TEXT
 };
 
-static_assert(static_cast<ViewHint>(PUGL_CONTINUOUS) == ViewHint::continuous);
+static_assert(static_cast<ViewHint>(PUGL_MAX_CLIPBOARD_TEXT) ==
+              ViewHint::maxClipboardText);
 
 /// @copydoc PuglViewHintValue
 using ViewHintValue = PuglViewHintValue;

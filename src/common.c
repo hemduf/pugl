@@ -132,6 +132,7 @@ puglSetDefaultHints(PuglView* const view)
   view->hints[PUGL_VIEW_TYPE]             = PUGL_DONT_CARE;
   view->hints[PUGL_ACCEPT_DROP]           = PUGL_DONT_CARE;
   view->hints[PUGL_CONTINUOUS]            = PUGL_FALSE;
+  view->hints[PUGL_MAX_CLIPBOARD_TEXT]    = PUGL_DONT_CARE;
 
   for (unsigned i = 0U; i < PUGL_NUM_POSITION_HINTS; ++i) {
     view->positionHints[i].x = INT16_MIN;
@@ -273,6 +274,10 @@ puglSetViewHint(PuglView* view, PuglViewHint hint, int value)
   if (value == PUGL_DONT_CARE &&
       ((hint >= PUGL_CONTEXT_API && hint <= PUGL_CONTEXT_DEBUG) ||
        hint == PUGL_SWAP_INTERVAL)) {
+    return PUGL_BAD_PARAMETER;
+  }
+
+  if (hint == PUGL_MAX_CLIPBOARD_TEXT && value < PUGL_DONT_CARE) {
     return PUGL_BAD_PARAMETER;
   }
 
