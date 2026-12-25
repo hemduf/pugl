@@ -183,6 +183,19 @@ if platform == 'mac'
   )
 
   test(
+    'mac_full_screen',
+    executable(
+      'test_mac_full_screen',
+      'test_mac_full_screen.m',
+      objc_args: objc_suppressions,
+      dependencies: [m_dep, pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    is_parallel: false,
+    suite: 'unit',
+  )
+
+  test(
     'mac_size_limits',
     executable(
       'test_mac_size_limits',
