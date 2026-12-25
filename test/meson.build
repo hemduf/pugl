@@ -252,6 +252,21 @@ if platform == 'win'
   )
 endif
 
+# Win32 test of the first frame of a window
+if platform == 'win'
+  test(
+    'win_initial_frame',
+    executable(
+      'test_win_initial_frame',
+      'test_win_initial_frame.c',
+      c_args: test_c_args + platform_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
+endif
+
 # Win32 regression for characters that arrive as a surrogate pair
 if platform == 'win'
   test(
