@@ -1946,6 +1946,66 @@ puglGetAncestorCenter(const PuglView* const view)
   return center;
 }
 
+// Return true if the application or the last frame determines the position
+static bool
+hasInitialPosition(const PuglView* const view)
+{
+  const PuglPoint defaultPos = view->positionHints[PUGL_DEFAULT_POSITION];
+
+  return view->lastConfigure.type == PUGL_CONFIGURE ||
+         puglIsValidPosition(defaultPos.x, defaultPos.y);
+}
+
+// Return true if the application asks for a range of aspect ratios
+static bool
+hasAspectHint(const PuglView* const view)
+{
+  return puglIsValidArea(view->sizeHints[PUGL_FIXED_ASPECT]) ||
+         puglIsValidArea(view->sizeHints[PUGL_MIN_ASPECT]) ||
+         puglIsValidArea(view->sizeHints[PUGL_MAX_ASPECT]);
+}
+
+// Bring a new top-level window with no chosen position into the work area
+static void
+fitInitialWindowRect(const PuglView* const view, RECT* const rect)
+{
+  if (view->parent || view->impl->fullscreen || hasInitialPosition(view)) {
+    return;
+  }
+
+  MONITORINFO info;
+  memset(&info, 0, sizeof(info));
+  info.cbSize = sizeof(info);
+  if (!GetMonitorInfo(MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST), &info)) {
+    return;
+  }
+
+  const RECT area   = info.rcWork;
+  long       width  = rect->right - rect->left;
+  long       height = rect->bottom - rect->top;
+  if (view->hints[PUGL_RESIZABLE] && !hasAspectHint(view)) {
+    // Shrink to the work area, but never below the minimum size of the view.
+    // A window with an aspect ratio only moves, so it keeps the ratio.
+    const PuglArea minSize = view->sizeHints[PUGL_MIN_SIZE];
+    RECT           minRect = {0, 0, minSize.width, minSize.height};
+    AdjustWindowRectEx(&minRect,
+                       puglWinGetWindowFlags(view),
+                       FALSE,
+                       puglWinGetWindowExFlags(view));
+
+    width  = MAX(MIN(width, area.right - area.left),
+                 MIN(width, minRect.right - minRect.left));
+    height = MAX(MIN(height, area.bottom - area.top),
+                 MIN(height, minRect.bottom - minRect.top));
+  }
+
+  // Move the window as little as possible, with priority to the title bar
+  rect->left   = MAX(MIN(rect->left, area.right - width), area.left);
+  rect->top    = MAX(MIN(rect->top, area.bottom - height), area.top);
+  rect->right  = rect->left + width;
+  rect->bottom = rect->top + height;
+}
+
 PuglStatus
 puglWinCreateWindow(PuglView* const   view,
                     const char* const title,
@@ -1967,6 +2027,7 @@ puglWinCreateWindow(PuglView* const   view,
                                 (long)pos.x + size.width,
                                 (long)pos.y + size.height};
   AdjustWindowRectEx(&wr, winFlags, FALSE, winExFlags);
+  fitInitialWindowRect(view, &wr);
 
   ArgStringChar* const classNameArg = puglArgStringNew(className);
   ArgStringChar* const titleArg     = puglArgStringNew(title);
@@ -1977,7 +2038,7 @@ puglWinCreateWindow(PuglView* const   view,
                          titleArg,
                          winFlags,
                          wr.left,
-                         wr.right,
+                         wr.top,
                          wr.right - wr.left,
                          wr.bottom - wr.top,
                          (HWND)parent,

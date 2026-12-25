@@ -183,6 +183,19 @@ if platform == 'mac'
   )
 
   test(
+    'mac_size_limits',
+    executable(
+      'test_mac_size_limits',
+      'test_mac_size_limits.m',
+      objc_args: objc_suppressions,
+      dependencies: [m_dep, pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    is_parallel: false,
+    suite: 'unit',
+  )
+
+  test(
     'mac_retired_view_events',
     executable(
       'test_mac_retired_view_events',
@@ -246,6 +259,21 @@ if platform == 'win'
     executable(
       'test_win_size_limits',
       'test_win_size_limits.c',
+      c_args: test_c_args + platform_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
+endif
+
+# Win32 test of the first frame of a window
+if platform == 'win'
+  test(
+    'win_initial_frame',
+    executable(
+      'test_win_initial_frame',
+      'test_win_initial_frame.c',
       c_args: test_c_args + platform_args,
       dependencies: [pugl_dep, pugl_stub_dep],
       implicit_include_directories: false,
