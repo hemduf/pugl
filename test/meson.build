@@ -252,6 +252,21 @@ if platform == 'win'
   )
 endif
 
+# Win32 regression for size limits that counted the frame of the window
+if platform == 'win'
+  test(
+    'win_size_limits',
+    executable(
+      'test_win_size_limits',
+      'test_win_size_limits.c',
+      c_args: test_c_args + platform_args,
+      dependencies: [pugl_dep, pugl_stub_dep],
+      implicit_include_directories: false,
+    ),
+    suite: 'unit',
+  )
+endif
+
 # Win32 test of the first frame of a window
 if platform == 'win'
   test(
