@@ -55,11 +55,21 @@ pressKey(PuglView* const view, const uint32_t keycode, const unsigned state)
   event.xkey.state       = state;
 
   PuglKeyEvent* const last = (PuglKeyEvent*)puglGetHandle(view);
-  last->keycode            = 0U;
+  last->keycode            = UINT32_MAX;
   XPutBackEvent(display, &event);
   puglUpdate(world, 0.0);
   assert(last->keycode == keycode);
   return last->key;
+}
+
+/// Let this connection know a change of the keyboard map
+static void
+refreshMapping(Display* const display)
+{
+  XEvent event = {0};
+  while (XCheckTypedEvent(display, MappingNotify, &event)) {
+    XRefreshKeyboardMapping(&event.xmapping);
+  }
 }
 
 /// Set what a key writes without and with shift
@@ -72,11 +82,47 @@ mapKey(Display* const display,
   KeySym symbols[2] = {plain, shifted};
   XChangeKeyboardMapping(display, (int)keycode, 2, symbols, 1);
   XSync(display, False);
+  refreshMapping(display);
+}
 
-  XEvent event = {0};
-  while (XCheckTypedEvent(display, MappingNotify, &event)) {
-    XRefreshKeyboardMapping(&event.xmapping);
+/// Test that the layout is known before the first key event, and follows them
+static void
+testSecondLayout(PuglView* const view, const uint32_t keycode)
+{
+  PuglWorld* const world   = puglGetWorld(view);
+  Display* const   display = (Display*)puglGetNativeWorld(world);
+
+  // The third and fourth symbols are those of the second layout
+  KeySym symbols[4] = {XK_a, XK_A, XK_eacute, XK_Eacute};
+  XChangeKeyboardMapping(display, (int)keycode, 4, symbols, 1);
+  XSync(display, False);
+  refreshMapping(display);
+
+  assert(puglGetKeyCharacter(world, keycode, 0U) == 'a');
+  assert(pressKey(view, keycode, XkbBuildCoreState(0U, 1U)) == 0xE9U);
+  assert(puglGetKeyCharacter(world, keycode, 0U) == 0xE9U);
+
+  // An event from an input method has no key, and no layout
+  assert(!pressKey(view, 0U, 0U));
+  assert(puglGetKeyCharacter(world, keycode, 0U) == 0xE9U);
+
+  assert(pressKey(view, keycode, 0U) == 'a');
+  assert(puglGetKeyCharacter(world, keycode, 0U) == 'a');
+
+  XkbStateRec state = {0};
+  assert(XkbLockGroup(display, XkbUseCoreKbd, 1U));
+  assert(!XkbGetState(display, XkbUseCoreKbd, &state));
+  if (state.group == 1U) {
+    PuglWorld* const other = puglNewWorld(PUGL_PROGRAM, 0U);
+    assert(other);
+    assert(puglGetKeyCharacter(other, keycode, 0U) == 0xE9U);
+    puglFreeWorld(other);
+  } else {
+    printf("The server has one layout\n");
   }
+
+  assert(XkbLockGroup(display, XkbUseCoreKbd, 0U));
+  XSync(display, False);
 }
 
 /// Test characters that a US keyboard doesn't have, with a key that isn't used
@@ -111,6 +157,19 @@ testOtherCharacters(PuglView* const view)
   assert(puglGetKeyCharacter(world, code, PUGL_MOD_SHIFT) == 0x0424U);
   assert(pressKey(view, code, 0U) == 0x0444U);
   assert(pressKey(view, code, LockMask) == 0x0444U);
+
+  // The same with the older symbol that real layouts have needs the locale
+  mapKey(display, code, XK_Cyrillic_ef, XK_Cyrillic_EF);
+  assert(!puglGetKeyCharacter(world, code, 0U));
+  assert(!pressKey(view, code, 0U));
+
+  // A dead key writes nothing, although Xlib has a string for it
+  mapKey(display, code, XK_dead_circumflex, XK_dead_diaeresis);
+  assert(!puglGetKeyCharacter(world, code, 0U));
+  assert(!puglGetKeyCharacter(world, code, PUGL_MOD_SHIFT));
+  assert(!pressKey(view, code, 0U));
+
+  testSecondLayout(view, code);
 
   mapKey(display, code, NoSymbol, NoSymbol);
   assert(!puglGetKeyCharacter(world, code, 0U));

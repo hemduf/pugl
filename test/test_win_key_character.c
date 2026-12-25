@@ -124,6 +124,7 @@ testDeadKey(PuglWorld* const world, PuglView* const view)
   assert(!puglGetKeyCharacter(world, circumflex, 0U));
   assert(pressKey(view, a) == 'a');
   assert(pressKey(view, ampersand) == '&');
+  assert(pressKey(view, 0x1CU) == PUGL_KEY_ENTER);
   assert(typeKey(a, buf) == 1 && buf[0] == 0xE2U);
 }
 

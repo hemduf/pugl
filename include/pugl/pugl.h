@@ -1046,9 +1046,10 @@ puglGetWorldScaleFactor(const PuglWorld* world,
 
    This can be asked for any key at any time, for example to learn what a key
    writes with shift, or which key writes a character.  Without modifiers, it is
-   the same as #PuglKeyEvent::key for keys that write a character.  It doesn't
-   depend on the keys that are held now, and has no effect on keyboard input.
-   The layout can change at any time, so the answer should not be kept.
+   the same as #PuglKeyEvent::key for the keys that write a character, except
+   those of the keypad.  It doesn't depend on the keys that are held now, and
+   has no effect on keyboard input.  The layout can change at any time, so the
+   answer should not be kept.
 
    @param world The world of the view that receives the key events.
 
@@ -1061,10 +1062,16 @@ puglGetWorldScaleFactor(const PuglWorld* world,
    ignored.
 
    @return The Unicode character code, or zero if the key writes nothing with
-   these modifiers, several characters, or a control character, if it is a dead
-   key, or if the platform can't tell: always in the browser and on iOS, and on
-   Windows as long as a dead key waits for the next key, if nothing was asked
-   about this layout before.
+   these modifiers, several characters, or a control character, or if it is a
+   dead key.  Also zero if the platform can't tell:
+
+   - Always in the browser, on iOS, and on Linux without X11 and xkbcommon.
+
+   - On Windows, as long as a dead key waits for the next key, if nothing was
+     asked about this layout before.
+
+   - On X11, for characters that aren't in Latin-1 if the locale isn't UTF-8.
+     The layout is the one of the last key event or focus event there.
 */
 PUGL_API uint32_t
 puglGetKeyCharacter(PuglWorld* world, uint32_t keycode, PuglMods mods);
