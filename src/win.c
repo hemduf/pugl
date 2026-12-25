@@ -663,12 +663,19 @@ initKeyEvent(PuglKeyEvent* event,
     event->key   = (uint32_t)special;
     event->state = puglFilterMods(event->state, special);
   } else if (!dead) {
-    // Translate unshifted key
-    BYTE    keyboardState[256] = PUGL_INIT_STRUCT;
-    wchar_t buf[5]             = PUGL_INIT_STRUCT;
+    // Translate unshifted key, from the layout if possible, because ToUnicode()
+    // applies a dead key that waits for the next key
+    if (!ext && vkey == MapVirtualKey(scode, MAPVK_VSC_TO_VK)) {
+      event->key = puglGetKeyCharacter(view->world, scode, 0U);
+    }
 
-    event->key = puglDecodeUTF16(
-      buf, ToUnicode(vkey, vcode, keyboardState, buf, 4, 1 << 2));
+    if (!event->key) {
+      BYTE    keyboardState[256] = PUGL_INIT_STRUCT;
+      wchar_t buf[5]             = PUGL_INIT_STRUCT;
+
+      event->key = puglDecodeUTF16(
+        buf, ToUnicode(vkey, vcode, keyboardState, buf, 4, 1 << 2));
+    }
   }
 }
 

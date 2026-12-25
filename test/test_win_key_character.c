@@ -84,9 +84,25 @@ typeKey(const uint32_t keycode, wchar_t* const buf)
     MapVirtualKey(keycode, MAPVK_VSC_TO_VK), keycode, state, buf, 4, 0U);
 }
 
+/// Send the press of a key to the view as Windows would, and return its key
+static uint32_t
+pressKey(PuglView* const view, const uint32_t keycode)
+{
+  PuglKeyEvent* const last = (PuglKeyEvent*)puglGetHandle(view);
+  last->keycode            = 0U;
+
+  SendMessageW((HWND)puglGetNativeView(view),
+               WM_KEYDOWN,
+               MapVirtualKey(keycode, MAPVK_VSC_TO_VK),
+               (LPARAM)((keycode << 16U) | 1U));
+
+  assert(last->keycode == keycode);
+  return last->key;
+}
+
 /// Test that a dead key that waits for the next key changes nothing
 static void
-testDeadKey(PuglWorld* const world)
+testDeadKey(PuglWorld* const world, PuglView* const view)
 {
   static const uint32_t circumflex = 0x1AU;
   static const uint32_t a          = 0x10U;
@@ -106,23 +122,9 @@ testDeadKey(PuglWorld* const world)
   assert(puglGetKeyCharacter(world, ampersand, 0U) == '&');
   assert(puglGetKeyCharacter(world, ampersand, PUGL_MOD_SHIFT) == '1');
   assert(!puglGetKeyCharacter(world, circumflex, 0U));
+  assert(pressKey(view, a) == 'a');
+  assert(pressKey(view, ampersand) == '&');
   assert(typeKey(a, buf) == 1 && buf[0] == 0xE2U);
-}
-
-/// Send the press of a key to the view as Windows would, and return its key
-static uint32_t
-pressKey(PuglView* const view, const uint32_t keycode)
-{
-  PuglKeyEvent* const last = (PuglKeyEvent*)puglGetHandle(view);
-  last->keycode            = 0U;
-
-  SendMessageW((HWND)puglGetNativeView(view),
-               WM_KEYDOWN,
-               MapVirtualKey(keycode, MAPVK_VSC_TO_VK),
-               (LPARAM)((keycode << 16U) | 1U));
-
-  assert(last->keycode == keycode);
-  return last->key;
 }
 
 static bool
@@ -210,7 +212,7 @@ main(void)
     assert(ActivateKeyboardLayout(layout, 0U));
     if (GetKeyboardLayout(0) == layout) {
       if (!strcmp(layouts[i].name, "0000040c")) {
-        testDeadKey(world);
+        testDeadKey(world, view);
       }
 
       testLayout(world, view, &layouts[i]);
