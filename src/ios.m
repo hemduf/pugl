@@ -2073,9 +2073,13 @@ puglSetWindowSize(PuglView* const view,
     view->impl->window.frame = windowFrame;
   }
 
-  [view->impl->wrapperView setNeedsLayout];
-  [view->impl->wrapperView layoutIfNeeded];
-  return [view->impl->wrapperView dispatchCurrentConfiguration];
+  // The handler of a contact that the layout cancels may end the view
+  PuglWrapperView* const protectedWrapper = [view->impl->wrapperView retain];
+  [protectedWrapper setNeedsLayout];
+  [protectedWrapper layoutIfNeeded];
+  const PuglStatus status = [protectedWrapper dispatchCurrentConfiguration];
+  [protectedWrapper release];
+  return status;
 }
 
 PuglStatus

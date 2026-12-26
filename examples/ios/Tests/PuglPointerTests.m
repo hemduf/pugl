@@ -147,6 +147,7 @@ typedef struct {
   unsigned                 unrealizes;
   unsigned                 cancelsAtUnrealize;
   unsigned                 coalesced;
+  PuglSpan                 widthAtCancel;
   PuglPointerEvent         last;
   PuglConfigureEvent       configure;
 } PuglIOSTestPointerState;
@@ -171,6 +172,7 @@ puglIosTestPointerEvent(PuglView* const view, const PuglEvent* const event)
     break;
   case PUGL_POINTER_CANCEL:
     ++state->cancels;
+    state->widthAtCancel = state->configure.width;
     break;
   case PUGL_CLIENT:
     ++state->clients;
@@ -503,9 +505,15 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
 - (void)testTurnWithLayoutCancelsContacts
 {
   [self beginInPortrait:2U];
+  const PuglSpan width = state.configure.width;
   announcedOrientation = UIInterfaceOrientationLandscapeLeft;
+  wrapper.frame        = CGRectMake(0.0, 0.0, 200.0, 300.0);
   [wrapper layoutSubviews];
   XCTAssertEqual(state.cancels, 2U);
+
+  // The contacts end while the client has the size that they refer to
+  XCTAssertNotEqual(state.configure.width, width);
+  XCTAssertEqual(state.widthAtCancel, width);
   [wrapper layoutSubviews];
 
   // The fingers that are still down are ignored until they lift
@@ -595,6 +603,18 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
     [self tearDown];
     [self setUp];
   }
+}
+
+- (void)testTurnHandlerCanFreeTheViewInASizeRequest
+{
+  [self beginInPortrait:1U];
+  state.actionType     = PUGL_POINTER_CANCEL;
+  state.action         = POINTER_FREE;
+  announcedOrientation = UIInterfaceOrientationLandscapeLeft;
+  puglSetSizeHint(view, PUGL_CURRENT_SIZE, 200U, 300U);
+  view = NULL;
+  XCTAssertEqual(state.cancels, 1U);
+  XCTAssertEqual(wrapper->puglview, NULL);
 }
 
 - (void)testRealTurn
