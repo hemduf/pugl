@@ -10,6 +10,7 @@
 
 #include <mach/mach_time.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /*
@@ -29,21 +30,37 @@
 #define PuglOpenGLView PUGL_OBJC_JOIN(PUGL_OBJC_CLASS_PREFIX, OpenGLView)
 #define PuglStubView PUGL_OBJC_JOIN(PUGL_OBJC_CLASS_PREFIX, StubView)
 
+/// Maximum number of simultaneous contacts tracked per view
+#define PUGL_IOS_MAX_CONTACTS 16U
+
+/// Maximum number of events that wait for puglUpdateWorld() per view
+#define PUGL_IOS_MAX_PENDING_EVENTS 256U
+
+/// An active touch or pen contact
+typedef struct {
+  const void*     touch;   ///< Address of the UITouch, or null if unused
+  PuglPointerId   id;      ///< Identifier in events
+  PuglPointerType type;    ///< Physical source
+  double          x;       ///< Last reported view-relative X coordinate
+  double          y;       ///< Last reported view-relative Y coordinate
+  bool            primary; ///< First contact of the sequence
+} PuglIosContact;
+
 @interface PuglWrapperView : UIView {
 @public
   PuglView*             puglview;
   NSMutableDictionary*  userTimers;
   NSMutableArray*       pendingEvents;
   NSLock*               pendingEventLock;
-  NSMutableDictionary*  activeTouches;
+  PuglIosContact        contacts[PUGL_IOS_MAX_CONTACTS];
   PuglPointerId         nextPointerId;
-  PuglPointerId         primaryPointerId;
 }
 
 - (void)dispatchExpose:(CGRect)rect;
 - (PuglStatus)dispatchCurrentConfiguration;
 - (PuglStatus)queueEvent:(const PuglEvent*)event;
 - (void)drainPendingEvents;
+- (void)cancelContacts;
 
 @end
 

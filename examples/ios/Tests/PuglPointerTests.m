@@ -1,0 +1,467 @@
+// Copyright 2026 Pugl contributors
+// SPDX-License-Identifier: ISC
+
+// Tests that every finger is reported, that the contacts and the events have a
+// limit, and that no contact outlives its view
+
+#include "internal.h"
+#include "ios.h"
+
+#include <pugl/pugl.h>
+#include <pugl/stub.h>
+
+#import <UIKit/UIKit.h>
+#import <XCTest/XCTest.h>
+
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/// A touch with a position that the test chooses
+@interface PuglIOSTestTouch : UITouch {
+@public
+  CGPoint position;
+}
+@end
+
+@implementation PuglIOSTestTouch
+
+- (CGPoint)locationInView:(UIView*)view
+{
+  (void)view;
+  return position;
+}
+
+- (UITouchType)type
+{
+  return UITouchTypeDirect;
+}
+
+- (NSTimeInterval)timestamp
+{
+  return 1.0;
+}
+
+- (CGFloat)majorRadius
+{
+  return 5.0;
+}
+
+- (CGFloat)force
+{
+  return 0.0;
+}
+
+- (CGFloat)maximumPossibleForce
+{
+  return 0.0;
+}
+
+@end
+
+/// A wrapper that announces a frame without having it
+@interface PuglIOSTestFrameWrapper : PuglWrapperView {
+@public
+  CGRect announced;
+}
+@end
+
+@implementation PuglIOSTestFrameWrapper
+
+- (CGRect)frame
+{
+  return announced;
+}
+
+@end
+
+typedef enum {
+  POINTER_KEEP,
+  POINTER_HIDE,
+  POINTER_UNREALIZE,
+  POINTER_FREE,
+} PuglIOSTestPointerAction;
+
+typedef struct {
+  PuglEventType            actionType; ///< Event that triggers the action
+  PuglIOSTestPointerAction action;
+  unsigned                 downs;
+  unsigned                 moves;
+  unsigned                 ups;
+  unsigned                 cancels;
+  unsigned                 clients;
+  unsigned                 exposes;
+  unsigned                 unrealizes;
+  unsigned                 cancelsAtUnrealize;
+  PuglPointerEvent         last;
+  PuglConfigureEvent       configure;
+} PuglIOSTestPointerState;
+
+static PuglStatus
+puglIosTestPointerEvent(PuglView* const view, const PuglEvent* const event)
+{
+  PuglIOSTestPointerState* const state =
+    (PuglIOSTestPointerState*)puglGetHandle(view);
+
+  switch (event->type) {
+  case PUGL_POINTER_DOWN:
+    ++state->downs;
+    break;
+  case PUGL_POINTER_MOVE:
+    ++state->moves;
+    break;
+  case PUGL_POINTER_UP:
+    ++state->ups;
+    break;
+  case PUGL_POINTER_CANCEL:
+    ++state->cancels;
+    break;
+  case PUGL_CLIENT:
+    ++state->clients;
+    break;
+  case PUGL_EXPOSE:
+    ++state->exposes;
+    break;
+  case PUGL_CONFIGURE:
+    state->configure = event->configure;
+    break;
+  case PUGL_UNREALIZE:
+    ++state->unrealizes;
+    state->cancelsAtUnrealize = state->cancels;
+    break;
+  default:
+    break;
+  }
+
+  if (event->type >= PUGL_POINTER_DOWN && event->type <= PUGL_POINTER_CANCEL) {
+    state->last = event->pointer;
+  }
+
+  if (state->action && event->type == state->actionType) {
+    const PuglIOSTestPointerAction action = state->action;
+    state->action                         = POINTER_KEEP;
+    if (action == POINTER_HIDE) {
+      puglHide(view);
+    } else if (action == POINTER_UNREALIZE) {
+      puglUnrealize(view);
+    } else {
+      puglFreeView(view);
+    }
+  }
+
+  return PUGL_SUCCESS;
+}
+
+static PuglView*
+puglIosTestPointerMakeView(PuglWorld* const               world,
+                           UIView* const                  parent,
+                           PuglIOSTestPointerState* const state)
+{
+  PuglView* const view = puglNewView(world);
+  if (view) {
+    puglSetHandle(view, state);
+    puglSetBackend(view, puglStubBackend());
+    puglSetEventFunc(view, puglIosTestPointerEvent);
+    puglSetSizeHint(view, PUGL_DEFAULT_SIZE, 320U, 180U);
+    puglSetParent(view, (PuglNativeView)(uintptr_t)parent);
+    if (puglShow(view, PUGL_SHOW_PASSIVE)) {
+      puglFreeView(view);
+      return NULL;
+    }
+  }
+
+  return view;
+}
+
+@interface PuglIOSTestPointerTests : XCTestCase {
+  UIView*                 host;
+  PuglWorld*              world;
+  PuglView*               view;
+  PuglWrapperView*        wrapper;
+  NSMutableArray*         touches;
+  PuglIOSTestPointerState state;
+}
+@end
+
+@implementation PuglIOSTestPointerTests
+
+- (void)setUp
+{
+  [super setUp];
+  memset(&state, 0, sizeof(state));
+  host  = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 640.0, 360.0)];
+  world = puglNewWorld(PUGL_MODULE, 0U);
+  view  = puglIosTestPointerMakeView(world, host, &state);
+  XCTAssertNotEqual(view, NULL);
+  wrapper = [view->impl->wrapperView retain];
+  touches = [[NSMutableArray alloc] init];
+  for (unsigned i = 0U; i < PUGL_IOS_MAX_CONTACTS + 2U; ++i) {
+    PuglIOSTestTouch* const touch = [[PuglIOSTestTouch alloc] init];
+    touch->position               = CGPointMake(10.0 + i, 20.0);
+    [touches addObject:touch];
+    [touch release];
+  }
+}
+
+- (void)tearDown
+{
+  if (view) {
+    puglFreeView(view);
+  }
+  puglFreeWorld(world);
+  [touches release];
+  [wrapper release];
+  [host release];
+  [super tearDown];
+}
+
+- (NSSet*)touch:(unsigned)index
+{
+  return [NSSet setWithObject:[touches objectAtIndex:index]];
+}
+
+- (void)begin:(unsigned)count
+{
+  for (unsigned i = 0U; i < count; ++i) {
+    [wrapper touchesBegan:[self touch:i] withEvent:nil];
+  }
+}
+
+- (void)testWrapperReceivesEveryFinger
+{
+  UIView* const hit = [host hitTest:CGPointMake(CGRectGetMidX(wrapper.frame),
+                                                CGRectGetMidY(wrapper.frame))
+                          withEvent:nil];
+  XCTAssertEqual(hit, wrapper);
+  XCTAssertTrue(hit.multipleTouchEnabled);
+}
+
+- (void)testTwoFingersAreIndependent
+{
+  [self begin:2U];
+  const PuglPointerId second = state.last.id;
+  XCTAssertEqual(state.downs, 2U);
+  XCTAssertFalse(state.last.pointerFlags & PUGL_POINTER_IS_PRIMARY);
+
+  PuglIOSTestTouch* const touch = [touches objectAtIndex:0U];
+  touch->position               = CGPointMake(50.0, 60.0);
+  [wrapper touchesMoved:[self touch:0U] withEvent:nil];
+  const PuglPointerId first = state.last.id;
+  const double        scale = puglGetScaleFactor(view);
+  XCTAssertNotEqual(first, second);
+  XCTAssertTrue(state.last.pointerFlags & PUGL_POINTER_IS_PRIMARY);
+  XCTAssertEqual(state.last.x, 50.0 * scale);
+  XCTAssertEqual(state.last.y, 60.0 * scale);
+  XCTAssertEqual(state.last.pointerType, PUGL_POINTER_TOUCH);
+
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.last.id, first);
+  [wrapper touchesMoved:[self touch:1U] withEvent:nil];
+  XCTAssertEqual(state.last.id, second);
+
+  // Another finger only becomes primary after every contact has lifted
+  [wrapper touchesBegan:[self touch:0U] withEvent:nil];
+  XCTAssertFalse(state.last.pointerFlags & PUGL_POINTER_IS_PRIMARY);
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  [wrapper touchesEnded:[self touch:1U] withEvent:nil];
+  [wrapper touchesBegan:[self touch:1U] withEvent:nil];
+  XCTAssertTrue(state.last.pointerFlags & PUGL_POINTER_IS_PRIMARY);
+}
+
+- (void)testContactLimit
+{
+  [self begin:PUGL_IOS_MAX_CONTACTS - 1U];
+  XCTAssertEqual(state.downs, PUGL_IOS_MAX_CONTACTS - 1U);
+  [wrapper touchesBegan:[self touch:PUGL_IOS_MAX_CONTACTS - 1U] withEvent:nil];
+  XCTAssertEqual(state.downs, PUGL_IOS_MAX_CONTACTS);
+
+  // One more is ignored until it lifts, even if there is room before
+  const unsigned extra = PUGL_IOS_MAX_CONTACTS;
+  [wrapper touchesBegan:[self touch:extra] withEvent:nil];
+  XCTAssertEqual(state.downs, PUGL_IOS_MAX_CONTACTS);
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.ups, 1U);
+  [wrapper touchesMoved:[self touch:extra] withEvent:nil];
+  [wrapper touchesEnded:[self touch:extra] withEvent:nil];
+  XCTAssertEqual(state.moves, 0U);
+  XCTAssertEqual(state.ups, 1U);
+
+  [wrapper touchesBegan:[self touch:extra + 1U] withEvent:nil];
+  XCTAssertEqual(state.downs, PUGL_IOS_MAX_CONTACTS + 1U);
+  [wrapper touchesMoved:[self touch:extra + 1U] withEvent:nil];
+  XCTAssertEqual(state.moves, 1U);
+}
+
+- (void)testIdentifiersSkipNoneAndActive
+{
+  [self begin:1U];
+  const PuglPointerId first = state.last.id;
+  wrapper->nextPointerId    = UINT32_MAX;
+  [wrapper touchesBegan:[self touch:1U] withEvent:nil];
+  XCTAssertEqual(state.last.id, UINT32_MAX);
+  XCTAssertEqual(first, 1U);
+  [wrapper touchesBegan:[self touch:2U] withEvent:nil];
+  XCTAssertEqual(state.last.id, 2U);
+}
+
+- (void)testHideCancelsContacts
+{
+  [self begin:3U];
+  XCTAssertEqual(puglHide(view), PUGL_SUCCESS);
+  XCTAssertEqual(state.cancels, 3U);
+  XCTAssertEqual(state.last.x, 12.0 * puglGetScaleFactor(view));
+
+  // The fingers are still down, but they are no longer contacts of the view
+  [wrapper touchesMoved:[self touch:0U] withEvent:nil];
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  [wrapper touchesCancelled:[self touch:1U] withEvent:nil];
+  XCTAssertEqual(state.moves + state.ups, 0U);
+  XCTAssertEqual(state.cancels, 3U);
+
+  XCTAssertEqual(puglShow(view, PUGL_SHOW_PASSIVE), PUGL_SUCCESS);
+  [wrapper touchesBegan:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.downs, 4U);
+  XCTAssertTrue(state.last.pointerFlags & PUGL_POINTER_IS_PRIMARY);
+}
+
+- (void)testUnrealizeCancelsContactsFirst
+{
+  [self begin:3U];
+  XCTAssertEqual(puglUnrealize(view), PUGL_SUCCESS);
+  XCTAssertEqual(state.unrealizes, 1U);
+  XCTAssertEqual(state.cancelsAtUnrealize, 3U);
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.ups, 0U);
+}
+
+- (void)testFreeIsSilent
+{
+  [self begin:3U];
+  puglFreeView(view);
+  view = NULL;
+  XCTAssertEqual(state.cancels, 0U);
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.ups, 0U);
+}
+
+- (void)testCancelHandlerCanEndTheView
+{
+  const PuglIOSTestPointerAction actions[] = {
+    POINTER_HIDE, POINTER_UNREALIZE, POINTER_FREE};
+  for (unsigned hide = 0U; hide < 2U; ++hide) {
+    for (unsigned i = 0U; i < 3U; ++i) {
+      PuglIOSTestPointerState other = {0};
+      PuglView* const ended = puglIosTestPointerMakeView(world, host, &other);
+      PuglWrapperView* const endedWrapper = [ended->impl->wrapperView retain];
+      for (unsigned t = 0U; t < 3U; ++t) {
+        [endedWrapper touchesBegan:[self touch:t] withEvent:nil];
+      }
+
+      other.actionType = PUGL_POINTER_CANCEL;
+      other.action     = actions[i];
+      (void)(hide ? puglHide(ended) : puglUnrealize(ended));
+
+      // Each contact is cancelled once at most, and freeing is silent
+      XCTAssertEqual(other.cancels, actions[i] == POINTER_FREE ? 1U : 3U);
+      XCTAssertLessThanOrEqual(other.unrealizes, 1U);
+      for (unsigned c = 0U; c < PUGL_IOS_MAX_CONTACTS; ++c) {
+        XCTAssertEqual(endedWrapper->contacts[c].touch, NULL);
+      }
+
+      if (actions[i] != POINTER_FREE) {
+        puglFreeView(ended);
+      }
+      [endedWrapper release];
+    }
+  }
+
+  // Another view of the same world keeps its own contacts
+  [self begin:1U];
+  XCTAssertEqual(state.downs, 1U);
+  XCTAssertEqual(state.cancels, 0U);
+}
+
+- (void)testEndedContactIsNotCancelled
+{
+  [self begin:2U];
+  state.actionType = PUGL_POINTER_UP;
+  state.action     = POINTER_HIDE;
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.ups, 1U);
+  XCTAssertEqual(state.cancels, 1U);
+}
+
+- (void)testEventQueueLimit
+{
+  PuglEvent event;
+  memset(&event, 0, sizeof(event));
+  event.client.type = PUGL_CLIENT;
+
+  for (unsigned i = 0U; i < PUGL_IOS_MAX_PENDING_EVENTS; ++i) {
+    XCTAssertEqual(puglSendEvent(view, &event), PUGL_SUCCESS);
+  }
+  XCTAssertEqual(puglSendEvent(view, &event), PUGL_FAILURE);
+
+  XCTAssertEqual(puglUpdate(world, 0.0), PUGL_SUCCESS);
+  XCTAssertEqual(state.clients, PUGL_IOS_MAX_PENDING_EVENTS);
+  XCTAssertEqual(puglSendEvent(view, &event), PUGL_SUCCESS);
+}
+
+- (void)testAnnouncedSizes
+{
+  const CGFloat scale = (CGFloat)puglGetScaleFactor(view);
+
+  PuglIOSTestFrameWrapper* const large =
+    [[PuglIOSTestFrameWrapper alloc] initWithFrame:CGRectZero];
+  large->puglview = view;
+
+  const struct {
+    CGFloat  points;
+    PuglSpan span;
+  } cases[] = {
+    {0.0, 1U},
+    {-10.0, 1U},
+    {NAN, 1U},
+    {10.0 / scale, 10U},
+    {32766.0 / scale, 32766U},
+    {32767.0 / scale, 32767U},
+    {32768.0 / scale, 32767U},
+    {65537.0 / scale, 32767U},
+    {1.0e300, 32767U},
+    {INFINITY, 32767U},
+  };
+  for (unsigned i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    large->announced = CGRectMake(
+      -cases[i].points, cases[i].points, cases[i].points, cases[i].points);
+    [large dispatchCurrentConfiguration];
+    XCTAssertEqual(state.configure.width, cases[i].span);
+    XCTAssertEqual(state.configure.height, cases[i].span);
+    XCTAssertLessThanOrEqual(abs((int)state.configure.x), INT16_MAX);
+    XCTAssertLessThanOrEqual(abs((int)state.configure.y), INT16_MAX);
+  }
+
+  large->puglview = NULL;
+  [large release];
+}
+
+- (void)testStubViewHasNoBitmap
+{
+  UIView* const drawView = view->impl->drawView;
+  XCTAssertFalse([drawView respondsToSelector:@selector(drawRect:)] &&
+                 [drawView methodForSelector:@selector(drawRect:)] !=
+                   [UIView instanceMethodForSelector:@selector(drawRect:)]);
+
+  state.exposes = 0U;
+  [drawView setNeedsDisplay];
+  [drawView.layer displayIfNeeded];
+  XCTAssertEqual(state.exposes, 1U);
+  XCTAssertNil(drawView.layer.contents);
+
+  XCTAssertEqual(puglObscureRegion(view, 0, 0, 10U, 10U), PUGL_SUCCESS);
+  [drawView.layer displayIfNeeded];
+  XCTAssertEqual(state.exposes, 2U);
+}
+
+@end

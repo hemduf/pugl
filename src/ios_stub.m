@@ -17,10 +17,24 @@
 
 @implementation PuglStubView
 
-- (void)drawRect:(CGRect)rect
+// The client draws elsewhere.  With drawRect:, UIKit would allocate a bitmap of
+// the whole view that nobody draws to.  Without it, UIKit ignores a request to
+// display the view, so pass it to the layer.
+- (void)setNeedsDisplay
 {
+  [self.layer setNeedsDisplay];
+}
+
+- (void)setNeedsDisplayInRect:(CGRect)rect
+{
+  [self.layer setNeedsDisplayInRect:rect];
+}
+
+- (void)displayLayer:(CALayer*)layer
+{
+  (void)layer;
   PuglWrapperView* const wrapper = (PuglWrapperView*)self.superview;
-  [wrapper dispatchExpose:rect];
+  [wrapper dispatchExpose:self.bounds];
 }
 
 @end
