@@ -12,6 +12,7 @@
 
 #import <UIKit/UIKit.h>
 #import <XCTest/XCTest.h>
+#import <objc/runtime.h>
 
 #include <math.h>
 #include <stdbool.h>
@@ -105,6 +106,24 @@
 - (CGRect)frame
 {
   return announced;
+}
+
+@end
+
+/// The orientation that every turning wrapper announces
+static UIInterfaceOrientation announcedOrientation =
+  UIInterfaceOrientationUnknown;
+
+/// A wrapper that turns when the test says so.  It adds no variable, so an
+/// existing wrapper can become one.
+@interface PuglIOSTestTurningWrapper : PuglWrapperView
+@end
+
+@implementation PuglIOSTestTurningWrapper
+
+- (UIInterfaceOrientation)sceneOrientation
+{
+  return announcedOrientation;
 }
 
 @end
@@ -470,6 +489,167 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
   XCTAssertEqual(state.cancels, 0U);
   [wrapper touchesEnded:[self touch:0U] withEvent:nil];
   XCTAssertEqual(state.ups, 1U);
+}
+
+/// Let the test choose the orientation, with fingers down in portrait
+- (void)beginInPortrait:(unsigned)count
+{
+  object_setClass(wrapper, [PuglIOSTestTurningWrapper class]);
+  announcedOrientation = UIInterfaceOrientationPortrait;
+  [self begin:count];
+  XCTAssertEqual(state.cancels, 0U);
+}
+
+- (void)testTurnWithLayoutCancelsContacts
+{
+  [self beginInPortrait:2U];
+  announcedOrientation = UIInterfaceOrientationLandscapeLeft;
+  [wrapper layoutSubviews];
+  XCTAssertEqual(state.cancels, 2U);
+  [wrapper layoutSubviews];
+
+  // The fingers that are still down are ignored until they lift
+  [wrapper touchesMoved:[self touch:0U] withEvent:nil];
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  [wrapper touchesCancelled:[self touch:1U] withEvent:nil];
+  XCTAssertEqual(state.moves, 0U);
+  XCTAssertEqual(state.ups, 0U);
+  XCTAssertEqual(state.cancels, 2U);
+
+  // Then a finger is reported as usual
+  [wrapper touchesBegan:[self touch:0U] withEvent:nil];
+  [wrapper touchesMoved:[self touch:0U] withEvent:nil];
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.downs, 3U);
+  XCTAssertEqual(state.moves, 1U);
+  XCTAssertEqual(state.ups, 1U);
+  XCTAssertEqual(state.cancels, 2U);
+}
+
+- (void)testTurnWithoutLayoutIsSeenByTheNextTouch
+{
+  // A half turn, or a view with a fixed size: UIKit asks for no layout
+  [self beginInPortrait:2U];
+  announcedOrientation = UIInterfaceOrientationPortraitUpsideDown;
+  [wrapper touchesMoved:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.cancels, 2U);
+  XCTAssertEqual(state.moves, 0U);
+
+  [wrapper touchesBegan:[self touch:2U] withEvent:nil];
+  announcedOrientation = UIInterfaceOrientationPortrait;
+  [wrapper touchesEnded:[self touch:2U] withEvent:nil];
+  XCTAssertEqual(state.cancels, 3U);
+  XCTAssertEqual(state.ups, 0U);
+
+  [wrapper touchesBegan:[self touch:3U] withEvent:nil];
+  announcedOrientation = UIInterfaceOrientationLandscapeRight;
+  [wrapper touchesBegan:[self touch:4U] withEvent:nil];
+  XCTAssertEqual(state.cancels, 4U);
+  XCTAssertEqual(state.downs, 5U);
+  XCTAssertTrue(state.last.pointerFlags & PUGL_POINTER_IS_PRIMARY);
+}
+
+- (void)testSizeChangeKeepsContacts
+{
+  // The first contact begins in no window, so before any known orientation
+  [self begin:1U];
+  XCTAssertEqual(wrapper->contactOrientation, UIInterfaceOrientationUnknown);
+  object_setClass(wrapper, [PuglIOSTestTurningWrapper class]);
+  announcedOrientation = UIInterfaceOrientationPortrait;
+  [wrapper touchesMoved:[self touch:0U] withEvent:nil];
+  wrapper.frame = CGRectMake(0.0, 0.0, 200.0, 300.0);
+  [wrapper layoutSubviews];
+
+  // A view that leaves its window for a moment has no known orientation
+  announcedOrientation = UIInterfaceOrientationUnknown;
+  [wrapper layoutSubviews];
+  announcedOrientation = UIInterfaceOrientationPortrait;
+  [wrapper touchesMoved:[self touch:0U] withEvent:nil];
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.cancels, 0U);
+  XCTAssertEqual(state.moves, 2U);
+  XCTAssertEqual(state.ups, 1U);
+}
+
+- (void)testTurnHandlerCanEndTheView
+{
+  const PuglIOSTestPointerAction actions[] = {
+    POINTER_HIDE, POINTER_UNREALIZE, POINTER_FREE};
+  for (unsigned i = 0U; i < 6U; ++i) {
+    [self beginInPortrait:2U];
+    state.actionType     = PUGL_POINTER_CANCEL;
+    state.action         = actions[i / 2U];
+    announcedOrientation = UIInterfaceOrientationLandscapeLeft;
+    if (i % 2U) {
+      [wrapper layoutSubviews];
+    } else {
+      [wrapper touchesBegan:[self touch:2U] withEvent:nil];
+    }
+
+    // The contacts end once, and the new finger does not start one
+    XCTAssertEqual(state.downs, 2U);
+    XCTAssertEqual(state.cancels, actions[i / 2U] == POINTER_FREE ? 1U : 2U);
+    if (actions[i / 2U] == POINTER_FREE) {
+      view = NULL;
+    }
+    [self tearDown];
+    [self setUp];
+  }
+}
+
+- (void)testRealTurn
+{
+  if (@available(iOS 16.0, *)) {
+    UIWindowScene* const scene =
+      (UIWindowScene*)[UIApplication sharedApplication]
+        .connectedScenes.anyObject;
+    UIWindow* const window =
+      [[[UIWindow alloc] initWithWindowScene:scene] autorelease];
+    window.rootViewController = [[[UIViewController alloc] init] autorelease];
+    [window makeKeyAndVisible];
+    [window.rootViewController.view addSubview:host];
+
+    __block bool refused = false;
+    void (^const turn)(UIInterfaceOrientationMask, UIInterfaceOrientation) =
+      ^(UIInterfaceOrientationMask mask, UIInterfaceOrientation orientation) {
+        [scene requestGeometryUpdateWithPreferences:
+                 [[[UIWindowSceneGeometryPreferencesIOS alloc]
+                   initWithInterfaceOrientations:mask] autorelease]
+                                       errorHandler:^(NSError* error) {
+                                         (void)error;
+                                         refused = true;
+                                       }];
+        NSDate* const limit = [NSDate dateWithTimeIntervalSinceNow:5.0];
+        while (scene.interfaceOrientation != orientation && !refused &&
+               [limit timeIntervalSinceNow] > 0.0) {
+          [[NSRunLoop currentRunLoop]
+            runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        }
+      };
+
+    turn(UIInterfaceOrientationMaskPortrait, UIInterfaceOrientationPortrait);
+    [self begin:1U];
+    turn(UIInterfaceOrientationMaskLandscapeRight,
+         UIInterfaceOrientationLandscapeRight);
+    const bool turned =
+      scene.interfaceOrientation == UIInterfaceOrientationLandscapeRight;
+    [wrapper touchesMoved:[self touch:0U] withEvent:nil];
+    const unsigned moves   = state.moves;
+    const unsigned cancels = state.cancels;
+
+    turn(UIInterfaceOrientationMaskPortrait, UIInterfaceOrientationPortrait);
+    [host removeFromSuperview];
+    window.hidden = YES;
+
+    if (refused) {
+      XCTSkip(@"This device does not let an application turn itself");
+    }
+    XCTAssertTrue(turned);
+    XCTAssertEqual(moves, 0U);
+    XCTAssertEqual(cancels, 1U);
+  } else {
+    XCTSkip(@"An application can only turn itself since iOS 16");
+  }
 }
 
 - (void)testEndedContactIsNotCancelled

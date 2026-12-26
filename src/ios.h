@@ -48,12 +48,13 @@ typedef struct {
 
 @interface PuglWrapperView : UIView {
 @public
-  PuglView*             puglview;
-  NSMutableDictionary*  userTimers;
-  NSMutableArray*       pendingEvents;
-  NSLock*               pendingEventLock;
-  PuglIosContact        contacts[PUGL_IOS_MAX_CONTACTS];
-  PuglPointerId         nextPointerId;
+  PuglView*              puglview;
+  NSMutableDictionary*   userTimers;
+  NSMutableArray*        pendingEvents;
+  NSLock*                pendingEventLock;
+  PuglIosContact         contacts[PUGL_IOS_MAX_CONTACTS];
+  PuglPointerId          nextPointerId;
+  UIInterfaceOrientation contactOrientation; ///< Last known, 0 before
 }
 
 - (void)dispatchExpose:(CGRect)rect;
@@ -61,6 +62,7 @@ typedef struct {
 - (PuglStatus)queueEvent:(const PuglEvent*)event;
 - (void)drainPendingEvents;
 - (void)cancelContacts;
+- (UIInterfaceOrientation)sceneOrientation;
 
 @end
 

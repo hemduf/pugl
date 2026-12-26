@@ -441,15 +441,24 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
 
 - (void)layoutSubviews
 {
+  PuglWrapperView* const protectedSelf = [self retain];
+
   [super layoutSubviews];
 
-  if (puglview && puglview->impl->drawView) {
-    puglview->impl->drawView.frame = self.bounds;
+  // Contacts end while the client still has the size that they refer to
+  [protectedSelf cancelTurnedContacts];
+
+  // The handler of a cancelled contact may have ended the view
+  PuglView* const view = protectedSelf->puglview;
+  if (view && view->impl->drawView) {
+    view->impl->drawView.frame = protectedSelf.bounds;
   }
 
-  if (puglview && puglview->stage >= PUGL_VIEW_STAGE_REALIZED) {
-    [self dispatchCurrentConfiguration];
+  if (view && view->stage >= PUGL_VIEW_STAGE_REALIZED) {
+    [protectedSelf dispatchCurrentConfiguration];
   }
+
+  [protectedSelf release];
 }
 
 - (PuglStatus)dispatchCurrentConfiguration
@@ -854,11 +863,36 @@ puglIosIsMouseTouch(UITouch* const touch)
   [protectedSelf release];
 }
 
+/// Return the orientation of the interface around the view, if it is known
+- (UIInterfaceOrientation)sceneOrientation
+{
+  // The effective geometry of iOS 16 still has the old one during the layout
+  UIWindowScene* const scene = self.window.windowScene;
+  return scene ? scene.interfaceOrientation : UIInterfaceOrientationUnknown;
+}
+
+/// Cancel every active contact if the interface has turned since it began
+- (void)cancelTurnedContacts
+{
+  // UIKit only lays out a view that changes size, so touches look here as well
+  const UIInterfaceOrientation before = contactOrientation;
+  const UIInterfaceOrientation now    = [self sceneOrientation];
+  if (now == UIInterfaceOrientationUnknown || now == before) {
+    return;
+  }
+
+  contactOrientation = now;
+  if (before != UIInterfaceOrientationUnknown) {
+    [self cancelContacts];
+  }
+}
+
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
 {
   (void)event;
   PuglWrapperView* const protectedSelf = [self retain];
 
+  [protectedSelf cancelTurnedContacts];
   for (UITouch* const touch in touches) {
     // The handler of an earlier touch may have hidden or ended the view
     if (!protectedSelf->puglview || protectedSelf.hidden) {
@@ -890,6 +924,7 @@ puglIosIsMouseTouch(UITouch* const touch)
 {
   PuglWrapperView* const protectedSelf = [self retain];
 
+  [protectedSelf cancelTurnedContacts];
   for (UITouch* const touch in touches) {
     if (!protectedSelf->puglview) {
       break;
@@ -927,6 +962,7 @@ puglIosIsMouseTouch(UITouch* const touch)
 {
   PuglWrapperView* const protectedSelf = [self retain];
 
+  [protectedSelf cancelTurnedContacts];
   for (UITouch* const touch in touches) {
     if (!protectedSelf->puglview) {
       break;
