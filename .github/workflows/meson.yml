@@ -267,7 +267,7 @@ jobs:
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             build
-      - name: Run iOS text-input tests
+      - name: Run iOS tests
         if: matrix.target == 'simulator'
         shell: bash
         run: |

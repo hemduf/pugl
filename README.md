@@ -49,6 +49,9 @@ not provided by this backend.  A top-level `PUGL_PROGRAM` view is available as
 a lightweight `UIWindow`, but scene-managed applications and app extensions
 should embed a Pugl view in an application-owned `UIView`.
 
+At most 256 events sent with `puglSendEvent()` wait for `puglUpdate()` in a
+view, then the function returns `PUGL_FAILURE`.
+
 iOS 14 or newer is the supported deployment baseline.
 
 Objective-C class names are process-global.  Plug-ins that statically embed

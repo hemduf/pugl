@@ -17,10 +17,26 @@
 
 @implementation PuglStubView
 
-- (void)drawRect:(CGRect)rect
+// UIView ignores setNeedsDisplay unless the class overrides drawRect:, which
+// would make UIKit allocate a bitmap of the whole view.  The client draws
+// elsewhere, so mark the layer directly, as the OpenGL view does.
+- (void)setNeedsDisplay
 {
+  [super setNeedsDisplay];
+  [self.layer setNeedsDisplay];
+}
+
+- (void)setNeedsDisplayInRect:(CGRect)rect
+{
+  [super setNeedsDisplayInRect:rect];
+  [self.layer setNeedsDisplayInRect:rect];
+}
+
+- (void)displayLayer:(CALayer*)layer
+{
+  (void)layer;
   PuglWrapperView* const wrapper = (PuglWrapperView*)self.superview;
-  [wrapper dispatchExpose:rect];
+  [wrapper dispatchExpose:self.bounds];
 }
 
 @end

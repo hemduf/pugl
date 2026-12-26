@@ -95,6 +95,13 @@ pinch, or rotation is intentionally left to higher-level toolkits.
 A cancelled contact must not be treated as a normal release.  Applications
 should discard any transient interaction state associated with that pointer ID.
 
+At most 16 contacts are active at the same time, per view on iOS and per touch
+device on Linux KMS.
+One more is ignored until it lifts, and the active ones are not changed.
+
+On iOS, active contacts are cancelled before the view is hidden or unrealized.
+Freeing a view that is still realized sends no events.
+
 
 Text Input
 ==========

@@ -48,6 +48,28 @@ puglIosScale(const PuglView* const view)
   return [UIScreen mainScreen].scale;
 }
 
+/// Convert a size in points, which the host chooses, to a valid span in pixels
+static PuglSpan
+puglIosSpan(const CGFloat points, const CGFloat scale)
+{
+  const double pixels = round((double)points * (double)scale);
+
+  return !(pixels >= 1.0)                ? (PuglSpan)1U
+         : (pixels >= (double)INT16_MAX) ? (PuglSpan)INT16_MAX
+                                         : (PuglSpan)pixels;
+}
+
+/// Convert a position in points to a valid coordinate in pixels
+static PuglCoord
+puglIosCoord(const CGFloat points, const CGFloat scale)
+{
+  const double pixels = (double)points * (double)scale;
+
+  return isnan(pixels)
+           ? (PuglCoord)0
+           : (PuglCoord)lrint(fmax(-INT16_MAX, fmin(INT16_MAX, pixels)));
+}
+
 static CGRect
 puglIosRectToPoints(const PuglView* const view,
                     const PuglCoord      x,
@@ -371,7 +393,6 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
     userTimers = [[NSMutableDictionary alloc] init];
     pendingEvents = [[NSMutableArray alloc] init];
     pendingEventLock = [[NSLock alloc] init];
-    activeTouches = [[NSMutableDictionary alloc] init];
     nextPointerId = 1U;
   }
   return self;
@@ -381,7 +402,6 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
 {
   puglIosInvalidateTimers(self);
 
-  [activeTouches release];
   [pendingEventLock release];
   [pendingEvents release];
   [userTimers release];
@@ -443,10 +463,10 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
   const PuglConfigureEvent configure = {
     PUGL_CONFIGURE,
     0U,
-    (PuglCoord)lrint(frame.origin.x * scale),
-    (PuglCoord)lrint(frame.origin.y * scale),
-    (PuglSpan)MAX(1.0, round(frame.size.width * scale)),
-    (PuglSpan)MAX(1.0, round(frame.size.height * scale)),
+    puglIosCoord(frame.origin.x, scale),
+    puglIosCoord(frame.origin.y, scale),
+    puglIosSpan(frame.size.width, scale),
+    puglIosSpan(frame.size.height, scale),
     (double)scale,
     puglIosViewStyle(puglview),
   };
@@ -480,8 +500,8 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
 
 - (void)dispatchExpose:(CGRect)rect
 {
-  // UIKit only reports a single dirty rectangle per draw, so each exposure
-  // is a BLANK, one DAMAGE and one EXPOSE for that same region, then a FLUSH.
+  // The draw views pass their whole bounds, so each exposure is a BLANK, one
+  // DAMAGE and one EXPOSE of the whole view, then a FLUSH.
   PuglView* const view = puglview;
   if (!view || view->stage != PUGL_VIEW_STAGE_CONFIGURED || self.hidden) {
     return;
@@ -491,10 +511,10 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
   const PuglDamageEvent damage = {
     PUGL_DAMAGE,
     0U,
-    (PuglCoord)lrint(rect.origin.x * scale),
-    (PuglCoord)lrint(rect.origin.y * scale),
-    (PuglSpan)MAX(1.0, ceil(rect.size.width * scale)),
-    (PuglSpan)MAX(1.0, ceil(rect.size.height * scale)),
+    puglIosCoord(rect.origin.x, scale),
+    puglIosCoord(rect.origin.y, scale),
+    puglIosSpan((CGFloat)ceil(rect.size.width * scale), 1.0),
+    puglIosSpan((CGFloat)ceil(rect.size.height * scale), 1.0),
   };
   const PuglExposeEvent expose = {
     PUGL_EXPOSE, 0U, damage.x, damage.y, damage.width, damage.height};
@@ -545,12 +565,15 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
   }
 
   [pendingEventLock lock];
-  [pendingEvents addObject:data];
+  const bool accepted = pendingEvents.count < PUGL_IOS_MAX_PENDING_EVENTS;
+  if (accepted) {
+    [pendingEvents addObject:data];
+  }
   [pendingEventLock unlock];
   [data release];
 
   CFRunLoopWakeUp(CFRunLoopGetMain());
-  return PUGL_SUCCESS;
+  return accepted ? PUGL_SUCCESS : PUGL_FAILURE;
 }
 
 - (void)drainPendingEvents
@@ -686,71 +709,87 @@ puglIosIsMouseTouch(UITouch* const touch)
   puglDispatchEvent(puglview, &event);
 }
 
-- (PuglPointerId)pointerIdForTouch:(UITouch*)touch create:(BOOL)create
+/// Return the contact of a touch, or null if it isn't tracked
+- (PuglIosContact*)contactForTouch:(UITouch*)touch
 {
-  if (!touch) {
-    return 0U;
-  }
-
-  NSValue* const key = [NSValue valueWithNonretainedObject:touch];
-  NSNumber* const existing = [activeTouches objectForKey:key];
-  if (existing) {
-    return (PuglPointerId)existing.unsignedIntValue;
-  }
-
-  if (!create) {
-    return 0U;
-  }
-
-  PuglPointerId id = 0U;
-  NSArray* const usedIds = [activeTouches allValues];
-  do {
-    id = nextPointerId++;
-    if (!nextPointerId) {
-      nextPointerId = 1U;
+  for (unsigned i = 0U; touch && i < PUGL_IOS_MAX_CONTACTS; ++i) {
+    if (contacts[i].touch == touch) {
+      return &contacts[i];
     }
-  } while (!id ||
-           [usedIds containsObject:[NSNumber numberWithUnsignedInt:id]]);
-
-  [activeTouches setObject:[NSNumber numberWithUnsignedInt:id] forKey:key];
-  if (!primaryPointerId && activeTouches.count == 1U) {
-    primaryPointerId = id;
   }
 
-  return id;
+  return NULL;
+}
+
+/// Track a new touch, or return null if there are too many
+- (PuglIosContact*)addContactForTouch:(UITouch*)touch
+{
+  // A touch that was never reported as ended, whose address is used again
+  PuglIosContact* const stale = [self contactForTouch:touch];
+  if (stale) {
+    [self cancelContact:stale];
+    if (!puglview || self.hidden) {
+      return NULL;
+    }
+  }
+
+  PuglIosContact* contact = NULL;
+  bool            primary = true;
+  for (unsigned i = 0U; i < PUGL_IOS_MAX_CONTACTS; ++i) {
+    if (contacts[i].touch) {
+      primary = false;
+    } else if (!contact) {
+      contact = &contacts[i];
+    }
+  }
+
+  if (!contact) {
+    return NULL;
+  }
+
+  // Identifiers are only reused after wrapping around
+  PuglPointerId id     = PUGL_POINTER_ID_NONE;
+  bool          unique = false;
+  while (!unique) {
+    id     = nextPointerId++;
+    unique = id != PUGL_POINTER_ID_NONE;
+    for (unsigned i = 0U; unique && i < PUGL_IOS_MAX_CONTACTS; ++i) {
+      unique = !contacts[i].touch || contacts[i].id != id;
+    }
+  }
+
+  contact->touch   = touch;
+  contact->id      = id;
+  contact->type    = puglIosPointerType(touch);
+  contact->primary = primary;
+  return contact;
 }
 
 - (void)dispatchPointerType:(PuglEventType)type
-                      touch:(UITouch*)touch
-                  pointerId:(PuglPointerId)pointerId
-                sampleFlags:(PuglPointerFlags)sampleFlags
+                    contact:(PuglIosContact)contact
+                      flags:(PuglPointerFlags)flags
+                       time:(double)time
+                   pressure:(double)pressure
+                contactSize:(double)contactSize
 {
-  if (!puglview || !touch || !pointerId) {
+  if (!puglview) {
     return;
   }
 
-  const CGFloat scale = puglIosScale(puglview);
-  const CGPoint local = [touch locationInView:self];
-  const CGFloat radius = touch.majorRadius;
-  const double contactSize =
-    radius > 0.0 ? (double)(2.0 * radius * scale) : NAN;
-
-  PuglPointerFlags pointerFlags = sampleFlags;
-  if (pointerId == primaryPointerId) {
-    pointerFlags |= PUGL_POINTER_IS_PRIMARY;
-  }
+  const PuglPointerFlags primaryFlag =
+    contact.primary ? PUGL_POINTER_IS_PRIMARY : 0U;
 
   const PuglPointerEvent pointerEvent = {
     type,
     0U,
-    touch.timestamp,
-    local.x * scale,
-    local.y * scale,
+    time,
+    contact.x,
+    contact.y,
     0U,
-    pointerId,
-    puglIosPointerType(touch),
-    pointerFlags,
-    puglIosPointerPressure(touch),
+    contact.id,
+    contact.type,
+    flags | primaryFlag,
+    pressure,
     contactSize,
     contactSize,
   };
@@ -761,13 +800,68 @@ puglIosIsMouseTouch(UITouch* const touch)
   puglDispatchEvent(puglview, &event);
 }
 
+/// Report a sample of a contact, which may already have been forgotten
+- (void)dispatchPointerType:(PuglEventType)type
+                      touch:(UITouch*)touch
+                    contact:(PuglIosContact*)contact
+                sampleFlags:(PuglPointerFlags)sampleFlags
+{
+  if (!puglview) {
+    return;
+  }
+
+  const CGFloat scale  = puglIosScale(puglview);
+  const CGPoint local  = [touch locationInView:self];
+  const CGFloat radius = touch.majorRadius;
+
+  contact->x = local.x * scale;
+  contact->y = local.y * scale;
+
+  [self
+    dispatchPointerType:type
+                contact:*contact
+                  flags:sampleFlags
+                   time:touch.timestamp
+               pressure:puglIosPointerPressure(touch)
+            contactSize:radius > 0.0 ? (double)(2.0 * radius * scale) : NAN];
+}
+
+/// Cancel a contact, and forget it first, since the handler may end the view
+- (void)cancelContact:(PuglIosContact*)active
+{
+  const PuglIosContact contact = *active;
+  memset(active, 0, sizeof(PuglIosContact));
+
+  if (contact.touch && puglview) {
+    [self dispatchPointerType:PUGL_POINTER_CANCEL
+                      contact:contact
+                        flags:0U
+                         time:puglGetTime(puglview->world)
+                     pressure:NAN
+                  contactSize:NAN];
+  }
+}
+
+/// Cancel every active contact, before the view is hidden or unrealized
+- (void)cancelContacts
+{
+  PuglWrapperView* const protectedSelf = [self retain];
+
+  for (unsigned i = 0U; i < PUGL_IOS_MAX_CONTACTS; ++i) {
+    [protectedSelf cancelContact:&protectedSelf->contacts[i]];
+  }
+
+  [protectedSelf release];
+}
+
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
 {
   (void)event;
   PuglWrapperView* const protectedSelf = [self retain];
 
   for (UITouch* const touch in touches) {
-    if (!protectedSelf->puglview) {
+    // The handler of an earlier touch may have hidden or ended the view
+    if (!protectedSelf->puglview || protectedSelf.hidden) {
       break;
     }
 
@@ -779,12 +873,14 @@ puglIosIsMouseTouch(UITouch* const touch)
       continue;
     }
 
-    const PuglPointerId pointerId =
-      [protectedSelf pointerIdForTouch:touch create:YES];
-    [protectedSelf dispatchPointerType:PUGL_POINTER_DOWN
-                                 touch:touch
-                             pointerId:pointerId
-                           sampleFlags:0U];
+    // Without a contact, the touch is ignored until it lifts
+    PuglIosContact* const contact = [protectedSelf addContactForTouch:touch];
+    if (contact) {
+      [protectedSelf dispatchPointerType:PUGL_POINTER_DOWN
+                                   touch:touch
+                                 contact:contact
+                             sampleFlags:0U];
+    }
   }
 
   [protectedSelf release];
@@ -804,32 +900,23 @@ puglIosIsMouseTouch(UITouch* const touch)
       continue;
     }
 
-    const PuglPointerId pointerId =
-      [protectedSelf pointerIdForTouch:touch create:NO];
-    if (!pointerId) {
-      continue;
-    }
-
-    NSArray<UITouch*>* const samples = [event coalescedTouchesForTouch:touch];
-    if (!samples.count) {
-      [protectedSelf dispatchPointerType:PUGL_POINTER_MOVE
-                                   touch:touch
-                               pointerId:pointerId
-                             sampleFlags:0U];
-      continue;
-    }
-
-    for (NSUInteger i = 0U; i < samples.count; ++i) {
-      if (!protectedSelf->puglview) {
+    NSArray<UITouch*>* const coalesced = [event coalescedTouchesForTouch:touch];
+    const NSUInteger numSamples        = coalesced.count ? coalesced.count : 1U;
+    for (NSUInteger i = 0U; i < numSamples; ++i) {
+      // The handler of an earlier sample may have cancelled the contact
+      PuglIosContact* const contact = [protectedSelf contactForTouch:touch];
+      if (!contact) {
         break;
       }
 
       const PuglPointerFlags flags =
-        i + 1U < samples.count ? PUGL_POINTER_IS_COALESCED : 0U;
-      [protectedSelf dispatchPointerType:PUGL_POINTER_MOVE
-                                   touch:[samples objectAtIndex:i]
-                               pointerId:pointerId
-                             sampleFlags:flags];
+        i + 1U < numSamples ? PUGL_POINTER_IS_COALESCED : 0U;
+      [protectedSelf
+        dispatchPointerType:PUGL_POINTER_MOVE
+                      touch:coalesced.count ? [coalesced objectAtIndex:i]
+                                            : touch
+                    contact:contact
+                sampleFlags:flags];
     }
   }
 
@@ -853,21 +940,15 @@ puglIosIsMouseTouch(UITouch* const touch)
       continue;
     }
 
-    const PuglPointerId pointerId =
-      [protectedSelf pointerIdForTouch:touch create:NO];
-    if (!pointerId) {
-      continue;
-    }
-
-    [protectedSelf dispatchPointerType:type
-                                 touch:touch
-                             pointerId:pointerId
-                           sampleFlags:0U];
-
-    NSValue* const key = [NSValue valueWithNonretainedObject:touch];
-    [protectedSelf->activeTouches removeObjectForKey:key];
-    if (protectedSelf->primaryPointerId == pointerId) {
-      protectedSelf->primaryPointerId = 0U;
+    PuglIosContact* const active = [protectedSelf contactForTouch:touch];
+    if (active) {
+      // Forget first, since the handler may cancel the remaining contacts
+      PuglIosContact contact = *active;
+      memset(active, 0, sizeof(PuglIosContact));
+      [protectedSelf dispatchPointerType:type
+                                   touch:touch
+                                 contact:&contact
+                             sampleFlags:0U];
     }
   }
 
@@ -1159,8 +1240,8 @@ puglGetAncestorCenter(const PuglView* const view)
   }
 
   const PuglPoint center = {
-    (PuglCoord)lrint(CGRectGetMidX(bounds) * scale),
-    (PuglCoord)lrint(CGRectGetMidY(bounds) * scale),
+    puglIosCoord(CGRectGetMidX(bounds), scale),
+    puglIosCoord(CGRectGetMidY(bounds), scale),
   };
   return center;
 }
@@ -1291,6 +1372,9 @@ puglRealize(PuglView* view)
     return PUGL_BACKEND_FAILED;
   }
 
+  // The wrapper receives the touches.  The draw view would only report one at
+  // a time, since UIKit reads multipleTouchEnabled from the view that is hit.
+  view->impl->drawView.userInteractionEnabled = NO;
   view->impl->drawView.frame = wrapper.bounds;
   view->impl->drawView.autoresizingMask =
     UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -1362,6 +1446,7 @@ puglIosReleaseViewResources(PuglView* const view)
   }
   if (wrapper) {
     wrapper->puglview = NULL;
+    memset(wrapper->contacts, 0, sizeof(wrapper->contacts));
   }
 
   if (textInputView) {
@@ -1420,10 +1505,14 @@ puglUnrealize(PuglView* const view)
   }
 
   PuglWrapperView* const protectedWrapper = [view->impl->wrapperView retain];
-  const PuglStatus textStatus = puglStopTextInput(view);
 
-  // Ending the text session can synchronously publish a focus-out on failure.
-  // The client may destroy or unrealize this view from that callback.
+  // The client may destroy or unrealize this view when a contact is cancelled.
+  // Ending the text session can also synchronously publish a focus-out on
+  // failure, with the same consequence.
+  [protectedWrapper cancelContacts];
+  const PuglStatus textStatus = protectedWrapper->puglview == view
+                                  ? puglStopTextInput(view)
+                                  : PUGL_SUCCESS;
   if (protectedWrapper->puglview != view) {
     [protectedWrapper release];
     return textStatus;
@@ -1489,11 +1578,16 @@ puglHide(PuglView* view)
   }
 
   PuglWrapperView* const protectedWrapper = [view->impl->wrapperView retain];
-  const PuglStatus textStatus = puglStopTextInput(view);
 
-  // A focus callback from puglStopTextInput() may synchronously destroy the
-  // view.  Do not dereference the PuglView after teardown has cleared this
-  // retained wrapper's non-owning back-pointer.
+  // The handler of a cancelled contact, or a focus callback from
+  // puglStopTextInput(), may synchronously destroy the view.  Do not
+  // dereference the PuglView after teardown has cleared this retained wrapper's
+  // non-owning back-pointer.  Contacts end first, while the view still shows,
+  // so that text input that a handler starts is stopped as well.
+  [protectedWrapper cancelContacts];
+  const PuglStatus textStatus = protectedWrapper->puglview == view
+                                  ? puglStopTextInput(view)
+                                  : PUGL_SUCCESS;
   if (protectedWrapper->puglview != view) {
     [protectedWrapper release];
     return textStatus;
