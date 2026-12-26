@@ -17,16 +17,18 @@
 
 @implementation PuglStubView
 
-// The client draws elsewhere.  With drawRect:, UIKit would allocate a bitmap of
-// the whole view that nobody draws to.  Without it, UIKit ignores a request to
-// display the view, so pass it to the layer.
+// UIView ignores setNeedsDisplay unless the class overrides drawRect:, which
+// would make UIKit allocate a bitmap of the whole view.  The client draws
+// elsewhere, so mark the layer directly, as the OpenGL view does.
 - (void)setNeedsDisplay
 {
+  [super setNeedsDisplay];
   [self.layer setNeedsDisplay];
 }
 
 - (void)setNeedsDisplayInRect:(CGRect)rect
 {
+  [super setNeedsDisplayInRect:rect];
   [self.layer setNeedsDisplayInRect:rect];
 }
 

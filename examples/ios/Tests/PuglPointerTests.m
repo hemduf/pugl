@@ -16,7 +16,6 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
 /// A touch with a position that the test chooses
@@ -61,6 +60,39 @@
 
 @end
 
+/// An event that reports a touch as several samples
+@interface PuglIOSTestCoalescedEvent : UIEvent {
+@public
+  NSArray<UITouch*>* samples;
+}
+@end
+
+@implementation PuglIOSTestCoalescedEvent
+
+- (NSArray<UITouch*>*)coalescedTouchesForTouch:(UITouch*)touch
+{
+  (void)touch;
+  return samples;
+}
+
+@end
+
+/// A view that announces bounds without having them
+@interface PuglIOSTestBoundsView : UIView {
+@public
+  CGRect announced;
+}
+@end
+
+@implementation PuglIOSTestBoundsView
+
+- (CGRect)bounds
+{
+  return announced;
+}
+
+@end
+
 /// A wrapper that announces a frame without having it
 @interface PuglIOSTestFrameWrapper : PuglWrapperView {
 @public
@@ -95,6 +127,7 @@ typedef struct {
   unsigned                 exposes;
   unsigned                 unrealizes;
   unsigned                 cancelsAtUnrealize;
+  unsigned                 coalesced;
   PuglPointerEvent         last;
   PuglConfigureEvent       configure;
 } PuglIOSTestPointerState;
@@ -111,6 +144,8 @@ puglIosTestPointerEvent(PuglView* const view, const PuglEvent* const event)
     break;
   case PUGL_POINTER_MOVE:
     ++state->moves;
+    state->coalesced +=
+      !!(event->pointer.pointerFlags & PUGL_POINTER_IS_COALESCED);
     break;
   case PUGL_POINTER_UP:
     ++state->ups;
@@ -346,8 +381,62 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
   XCTAssertEqual(state.ups, 0U);
 }
 
+- (void)testHideBeforeTheNextFingerOfTheSameEvent
+{
+  NSSet* const both = [NSSet
+    setWithObjects:[touches objectAtIndex:0U], [touches objectAtIndex:1U], nil];
+  state.actionType  = PUGL_POINTER_DOWN;
+  state.action      = POINTER_HIDE;
+  [wrapper touchesBegan:both withEvent:nil];
+  XCTAssertEqual(state.downs, 1U);
+  XCTAssertEqual(state.cancels, 1U);
+  for (unsigned i = 0U; i < PUGL_IOS_MAX_CONTACTS; ++i) {
+    XCTAssertEqual(wrapper->contacts[i].touch, NULL);
+  }
+}
+
+- (void)testReusedTouchReplacesItsContact
+{
+  [self begin:1U];
+  const PuglPointerId first = state.last.id;
+  [self begin:1U];
+  XCTAssertEqual(state.cancels, 1U);
+  XCTAssertNotEqual(state.last.id, first);
+  XCTAssertTrue(state.last.pointerFlags & PUGL_POINTER_IS_PRIMARY);
+  const PuglPointerId second = state.last.id;
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.last.id, second);
+  for (unsigned i = 0U; i < PUGL_IOS_MAX_CONTACTS; ++i) {
+    XCTAssertEqual(wrapper->contacts[i].touch, NULL);
+  }
+}
+
+- (void)testCoalescedSamples
+{
+  PuglIOSTestCoalescedEvent* const event =
+    [[[PuglIOSTestCoalescedEvent alloc] init] autorelease];
+  event->samples = [touches subarrayWithRange:NSMakeRange(3U, 3U)];
+
+  [self begin:1U];
+  [wrapper touchesMoved:[self touch:0U] withEvent:event];
+  XCTAssertEqual(state.moves, 3U);
+  XCTAssertEqual(state.coalesced, 2U);
+  XCTAssertFalse(state.last.pointerFlags & PUGL_POINTER_IS_COALESCED);
+  XCTAssertEqual(state.last.x, 15.0 * puglGetScaleFactor(view));
+
+  // The samples stop when the handler of one of them cancels the contact
+  state.actionType = PUGL_POINTER_MOVE;
+  state.action     = POINTER_HIDE;
+  [wrapper touchesMoved:[self touch:0U] withEvent:event];
+  XCTAssertEqual(state.moves, 4U);
+  XCTAssertEqual(state.cancels, 1U);
+}
+
 - (void)testCancelHandlerCanEndTheView
 {
+  // Another view of the same world keeps its own contact all along
+  [self begin:1U];
+
   const PuglIOSTestPointerAction actions[] = {
     POINTER_HIDE, POINTER_UNREALIZE, POINTER_FREE};
   for (unsigned hide = 0U; hide < 2U; ++hide) {
@@ -377,10 +466,10 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
     }
   }
 
-  // Another view of the same world keeps its own contacts
-  [self begin:1U];
   XCTAssertEqual(state.downs, 1U);
   XCTAssertEqual(state.cancels, 0U);
+  [wrapper touchesEnded:[self touch:0U] withEvent:nil];
+  XCTAssertEqual(state.ups, 1U);
 }
 
 - (void)testEndedContactIsNotCancelled
@@ -418,19 +507,20 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
   large->puglview = view;
 
   const struct {
-    CGFloat  points;
-    PuglSpan span;
+    CGFloat   points;
+    PuglSpan  span;
+    PuglCoord coord;
   } cases[] = {
-    {0.0, 1U},
-    {-10.0, 1U},
-    {NAN, 1U},
-    {10.0 / scale, 10U},
-    {32766.0 / scale, 32766U},
-    {32767.0 / scale, 32767U},
-    {32768.0 / scale, 32767U},
-    {65537.0 / scale, 32767U},
-    {1.0e300, 32767U},
-    {INFINITY, 32767U},
+    {0.0, 1U, 0},
+    {-10.0 / scale, 1U, -10},
+    {NAN, 1U, 0},
+    {10.0 / scale, 10U, 10},
+    {32766.0 / scale, 32766U, 32766},
+    {32767.0 / scale, 32767U, 32767},
+    {32768.0 / scale, 32767U, 32767},
+    {65537.0 / scale, 32767U, 32767},
+    {1.0e300, 32767U, 32767},
+    {INFINITY, 32767U, 32767},
   };
   for (unsigned i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     large->announced = CGRectMake(
@@ -438,12 +528,29 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
     [large dispatchCurrentConfiguration];
     XCTAssertEqual(state.configure.width, cases[i].span);
     XCTAssertEqual(state.configure.height, cases[i].span);
-    XCTAssertLessThanOrEqual(abs((int)state.configure.x), INT16_MAX);
-    XCTAssertLessThanOrEqual(abs((int)state.configure.y), INT16_MAX);
+    XCTAssertEqual(state.configure.x, -cases[i].coord);
+    XCTAssertEqual(state.configure.y, cases[i].coord);
   }
 
   large->puglview = NULL;
   [large release];
+}
+
+- (void)testAncestorCenter
+{
+  const CGFloat                scale  = (CGFloat)puglGetScaleFactor(view);
+  PuglIOSTestBoundsView* const parent = [[PuglIOSTestBoundsView alloc] init];
+  view->transientParent               = (PuglNativeView)(uintptr_t)parent;
+
+  parent->announced = CGRectMake(0.0, 0.0, 200.0 / scale, 100.0 / scale);
+  XCTAssertEqual(puglGetAncestorCenter(view).x, 100);
+  XCTAssertEqual(puglGetAncestorCenter(view).y, 50);
+  parent->announced = CGRectMake(0.0, 0.0, 66000.0 / scale, 1.0e300);
+  XCTAssertEqual(puglGetAncestorCenter(view).x, INT16_MAX);
+  XCTAssertEqual(puglGetAncestorCenter(view).y, INT16_MAX);
+
+  view->transientParent = 0U;
+  [parent release];
 }
 
 - (void)testStubViewHasNoBitmap

@@ -500,8 +500,8 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
 
 - (void)dispatchExpose:(CGRect)rect
 {
-  // UIKit only reports a single dirty rectangle per draw, so each exposure
-  // is a BLANK, one DAMAGE and one EXPOSE for that same region, then a FLUSH.
+  // The draw views pass their whole bounds, so each exposure is a BLANK, one
+  // DAMAGE and one EXPOSE of the whole view, then a FLUSH.
   PuglView* const view = puglview;
   if (!view || view->stage != PUGL_VIEW_STAGE_CONFIGURED || self.hidden) {
     return;
@@ -724,6 +724,15 @@ puglIosIsMouseTouch(UITouch* const touch)
 /// Track a new touch, or return null if there are too many
 - (PuglIosContact*)addContactForTouch:(UITouch*)touch
 {
+  // A touch that was never reported as ended, whose address is used again
+  PuglIosContact* const stale = [self contactForTouch:touch];
+  if (stale) {
+    [self cancelContact:stale];
+    if (!puglview || self.hidden) {
+      return NULL;
+    }
+  }
+
   PuglIosContact* contact = NULL;
   bool            primary = true;
   for (unsigned i = 0U; i < PUGL_IOS_MAX_CONTACTS; ++i) {
@@ -817,25 +826,29 @@ puglIosIsMouseTouch(UITouch* const touch)
             contactSize:radius > 0.0 ? (double)(2.0 * radius * scale) : NAN];
 }
 
+/// Cancel a contact, and forget it first, since the handler may end the view
+- (void)cancelContact:(PuglIosContact*)active
+{
+  const PuglIosContact contact = *active;
+  memset(active, 0, sizeof(PuglIosContact));
+
+  if (contact.touch && puglview) {
+    [self dispatchPointerType:PUGL_POINTER_CANCEL
+                      contact:contact
+                        flags:0U
+                         time:puglGetTime(puglview->world)
+                     pressure:NAN
+                  contactSize:NAN];
+  }
+}
+
 /// Cancel every active contact, before the view is hidden or unrealized
 - (void)cancelContacts
 {
   PuglWrapperView* const protectedSelf = [self retain];
 
   for (unsigned i = 0U; i < PUGL_IOS_MAX_CONTACTS; ++i) {
-    // Forget first, since the handler may hide, unrealize or free the view
-    const PuglIosContact contact = protectedSelf->contacts[i];
-    memset(&protectedSelf->contacts[i], 0, sizeof(PuglIosContact));
-
-    if (contact.touch && protectedSelf->puglview) {
-      [protectedSelf
-        dispatchPointerType:PUGL_POINTER_CANCEL
-                    contact:contact
-                      flags:0U
-                       time:puglGetTime(protectedSelf->puglview->world)
-                   pressure:NAN
-                contactSize:NAN];
-    }
+    [protectedSelf cancelContact:&protectedSelf->contacts[i]];
   }
 
   [protectedSelf release];
@@ -847,7 +860,8 @@ puglIosIsMouseTouch(UITouch* const touch)
   PuglWrapperView* const protectedSelf = [self retain];
 
   for (UITouch* const touch in touches) {
-    if (!protectedSelf->puglview) {
+    // The handler of an earlier touch may have hidden or ended the view
+    if (!protectedSelf->puglview || protectedSelf.hidden) {
       break;
     }
 
@@ -1226,8 +1240,8 @@ puglGetAncestorCenter(const PuglView* const view)
   }
 
   const PuglPoint center = {
-    (PuglCoord)lrint(CGRectGetMidX(bounds) * scale),
-    (PuglCoord)lrint(CGRectGetMidY(bounds) * scale),
+    puglIosCoord(CGRectGetMidX(bounds), scale),
+    puglIosCoord(CGRectGetMidY(bounds), scale),
   };
   return center;
 }
@@ -1491,14 +1505,14 @@ puglUnrealize(PuglView* const view)
   }
 
   PuglWrapperView* const protectedWrapper = [view->impl->wrapperView retain];
-  const PuglStatus textStatus = puglStopTextInput(view);
 
-  // Ending the text session can synchronously publish a focus-out on failure.
-  // The client may destroy or unrealize this view from that callback, or when a
-  // contact is cancelled.
-  if (protectedWrapper->puglview == view) {
-    [protectedWrapper cancelContacts];
-  }
+  // The client may destroy or unrealize this view when a contact is cancelled.
+  // Ending the text session can also synchronously publish a focus-out on
+  // failure, with the same consequence.
+  [protectedWrapper cancelContacts];
+  const PuglStatus textStatus = protectedWrapper->puglview == view
+                                  ? puglStopTextInput(view)
+                                  : PUGL_SUCCESS;
   if (protectedWrapper->puglview != view) {
     [protectedWrapper release];
     return textStatus;
@@ -1564,15 +1578,16 @@ puglHide(PuglView* view)
   }
 
   PuglWrapperView* const protectedWrapper = [view->impl->wrapperView retain];
-  const PuglStatus textStatus = puglStopTextInput(view);
 
-  // A focus callback from puglStopTextInput(), or the handler of a cancelled
-  // contact, may synchronously destroy the view.  Do not dereference the
-  // PuglView after teardown has cleared this retained wrapper's non-owning
-  // back-pointer.
-  if (protectedWrapper->puglview == view) {
-    [protectedWrapper cancelContacts];
-  }
+  // The handler of a cancelled contact, or a focus callback from
+  // puglStopTextInput(), may synchronously destroy the view.  Do not
+  // dereference the PuglView after teardown has cleared this retained wrapper's
+  // non-owning back-pointer.  Contacts end first, while the view still shows,
+  // so that text input that a handler starts is stopped as well.
+  [protectedWrapper cancelContacts];
+  const PuglStatus textStatus = protectedWrapper->puglview == view
+                                  ? puglStopTextInput(view)
+                                  : PUGL_SUCCESS;
   if (protectedWrapper->puglview != view) {
     [protectedWrapper release];
     return textStatus;
