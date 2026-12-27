@@ -40,20 +40,30 @@ PUGL_BEGIN_DECLS
    The view that takes the text of the software keyboard.
 
    It is a subview of the native view, without a size.  It is the first
-   responder between puglStartTextInput() and puglStopTextInput().  Pugl sends
+   responder while text input is active, see puglIsTextInputActive().  Pugl sends
    the text as #PUGL_TEXT events, a deletion as a #PUGL_TEXT_EDIT event, and the
    keys of a hardware keyboard as key events.
 
    An application can make a subclass, and give it to puglSetTextInputClass(),
    to add a protocol such as `UITextInput`.  The subclass can replace the
    methods of `UIKeyInput`.  It must call `super` in `becomeFirstResponder` and
-   `resignFirstResponder`, which carry the focus of the view.  In the methods of
-   `UIResponder` for presses, `super` sends the key events: a press that began
-   without `super`, for an input method, must also end without it.
+   `resignFirstResponder`, which carry the focus of the view.
+
+   In `pressesBegan:withEvent:` and `pressesEnded:withEvent:`, `super` sends the
+   key events of a press, and UIKit gets nothing.  To give a press to UIKit, for
+   an input method, call the same method of the next responder of the native
+   view: the native view itself would send the key events too.  A press that
+   began without `super` must also end without it.  Pugl does nothing with a
+   cancelled press, so a subclass that needs the release of the key calls
+   `pressesEnded:withEvent:` of `super` in `pressesCancelled:withEvent:`.
+
+   Class names are global in a process, also the one of the subclass: it needs a
+   prefix of its own in each plug-in.
 */
+PUGL_API
 @interface PuglTextInputView : UIView <UIKeyInput> {
 @public
-  PuglView* puglview; ///< Null once the Pugl view is unrealized
+  PuglView* puglview; ///< Null before and after the Pugl view is realized
 }
 @end
 

@@ -62,8 +62,9 @@ Objective-C class names are process-global.  Plug-ins that statically embed
 Pugl and may coexist with another embedded copy must use a consumer-unique
 class prefix.  iOS Meson builds require
 `-Dios_objc_class_prefix=MyPluginPugl`; other build systems must define
-`PUGL_OBJC_CLASS_PREFIX` while compiling the iOS backend.  The iOS build
-fails if no prefix is provided.
+`PUGL_OBJC_CLASS_PREFIX` while compiling the iOS backend, and the same value in
+the sources that include `pugl/ios.h`.  The iOS build fails if no prefix is
+provided.
 
 WebAssembly
 -----------
