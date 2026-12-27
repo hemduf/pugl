@@ -778,13 +778,14 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
   return state.exposes;
 }
 
-/// Return whether the view stops asking for exposures
+/// Return whether the view stops asking for exposures, for several frames
 - (bool)comesToRest
 {
   for (unsigned i = 0U; i < 10U; ++i) {
+    state.exposes = 0U;
     [[NSRunLoop currentRunLoop]
-      runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-    if (![self exposesNow]) {
+      runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+    if (!state.exposes && ![self exposesNow]) {
       return true;
     }
   }
@@ -801,11 +802,7 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
   window.rootViewController          = controller;
   window.hidden                      = NO;
   host.frame                         = controller.view.bounds;
-  puglSetSizeHint(view,
-                  PUGL_CURRENT_SIZE,
-                  (PuglSpan)(host.bounds.size.width * 2.0),
-                  (PuglSpan)(host.bounds.size.height * 2.0));
-  wrapper.frame = host.bounds;
+  wrapper.frame                      = host.bounds;
 
   [controller.view addSubview:host];
   XCTAssertTrue([self comesToRest]);

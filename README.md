@@ -49,6 +49,10 @@ not provided by this backend.  A top-level `PUGL_PROGRAM` view is available as
 a lightweight `UIWindow`, but scene-managed applications and app extensions
 should embed a Pugl view in an application-owned `UIView`.
 
+No event carries the safe area.  A view is exposed again when it changes, also
+at the same size, so read `safeAreaInsets` from the native view on each
+exposure.
+
 At most 256 events sent with `puglSendEvent()` wait for `puglUpdate()` in a
 view, then the function returns `PUGL_FAILURE`.
 

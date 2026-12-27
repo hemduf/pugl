@@ -502,7 +502,8 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
 
   // Moving to another window may change the screen and therefore the scale,
   // which is part of the configuration (like a screen change on macOS).
-  // The handler of the configuration may free the view, and this wrapper
+  // The handler of the configuration may unrealize the view, which releases
+  // this wrapper
   PuglWrapperView* const protectedSelf = [self retain];
   if (puglview && puglview->stage >= PUGL_VIEW_STAGE_REALIZED) {
     [self dispatchCurrentConfiguration];
