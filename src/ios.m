@@ -1378,7 +1378,9 @@ puglRealize(PuglView* view)
   view->impl->wrapperView = wrapper;
 
   PuglTextInputView* const textInputView =
-    [[PuglTextInputView alloc] initWithFrame:CGRectZero];
+    [[(view->impl->textInputClass ? view->impl->textInputClass
+                                  : [PuglTextInputView class]) alloc]
+      initWithFrame:CGRectZero];
   if (!textInputView) {
     wrapper->puglview = NULL;
     [wrapper release];
@@ -1697,6 +1699,23 @@ bool
 puglHasFocus(const PuglView* view)
 {
   return puglIosHasLogicalFocus(view);
+}
+
+PuglStatus
+puglSetTextInputClass(PuglView* const view, const Class textInputClass)
+{
+  if (!view || !view->impl ||
+      (textInputClass &&
+       ![textInputClass isSubclassOfClass:[PuglTextInputView class]])) {
+    return PUGL_BAD_PARAMETER;
+  }
+
+  if (view->impl->wrapperView) {
+    return PUGL_FAILURE;
+  }
+
+  view->impl->textInputClass = textInputClass;
+  return PUGL_SUCCESS;
 }
 
 PuglStatus
