@@ -100,6 +100,9 @@ device on Linux KMS.
 One more is ignored until it lifts, and the active ones are not changed.
 
 On iOS, active contacts are cancelled before the view is hidden or unrealized.
+They are also cancelled when the interface turns,
+at the latest when one of the fingers moves or lifts, or when another one lands.
+A new size without a turn keeps them.
 Freeing a view that is still realized sends no events.
 
 
