@@ -502,8 +502,29 @@ puglIosInvalidateTimers(PuglWrapperView* const wrapper)
 
   // Moving to another window may change the screen and therefore the scale,
   // which is part of the configuration (like a screen change on macOS).
+  // The handler of the configuration may free the view, and this wrapper
+  PuglWrapperView* const protectedSelf = [self retain];
   if (puglview && puglview->stage >= PUGL_VIEW_STAGE_REALIZED) {
     [self dispatchCurrentConfiguration];
+  }
+
+  // The insets of another window may differ
+  [protectedSelf redrawForSafeArea];
+  [protectedSelf release];
+}
+
+- (void)safeAreaInsetsDidChange
+{
+  [super safeAreaInsetsDidChange];
+  [self redrawForSafeArea];
+}
+
+- (void)redrawForSafeArea
+{
+  // The insets are not a part of any event.  The client reads them from the
+  // native view when it is exposed, which it only is in a window.
+  if (puglview && puglview->impl && self.window) {
+    [puglview->impl->drawView setNeedsDisplay];
   }
 }
 

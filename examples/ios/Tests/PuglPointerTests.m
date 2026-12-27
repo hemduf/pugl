@@ -771,4 +771,73 @@ puglIosTestPointerMakeView(PuglWorld* const               world,
   XCTAssertEqual(state.exposes, 2U);
 }
 
+- (unsigned)exposesNow
+{
+  state.exposes = 0U;
+  [view->impl->drawView.layer displayIfNeeded];
+  return state.exposes;
+}
+
+/// Return whether the view stops asking for exposures
+- (bool)comesToRest
+{
+  for (unsigned i = 0U; i < 10U; ++i) {
+    [[NSRunLoop currentRunLoop]
+      runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    if (![self exposesNow]) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+- (void)testSafeAreaExposesTheView
+{
+  UIWindowScene* const scene =
+    (UIWindowScene*)[UIApplication.sharedApplication.connectedScenes anyObject];
+  UIWindow* const window = [[UIWindow alloc] initWithWindowScene:scene];
+  UIViewController* const controller = [[UIViewController alloc] init];
+  window.rootViewController          = controller;
+  window.hidden                      = NO;
+  host.frame                         = controller.view.bounds;
+  puglSetSizeHint(view,
+                  PUGL_CURRENT_SIZE,
+                  (PuglSpan)(host.bounds.size.width * 2.0),
+                  (PuglSpan)(host.bounds.size.height * 2.0));
+  wrapper.frame = host.bounds;
+
+  [controller.view addSubview:host];
+  XCTAssertTrue([self comesToRest]);
+
+  // The view leaves its window and comes back
+  [host removeFromSuperview];
+  XCTAssertTrue([self comesToRest]);
+  [controller.view addSubview:host];
+  XCTAssertGreaterThanOrEqual([self exposesNow], 1U);
+  XCTAssertTrue([self comesToRest]);
+
+  // Other insets, at the same size
+  const PuglSpan width               = state.configure.width;
+  const PuglSpan height              = state.configure.height;
+  const CGFloat  bottom              = wrapper.safeAreaInsets.bottom;
+  controller.additionalSafeAreaInsets = UIEdgeInsetsMake(0.0, 0.0, 50.0, 0.0);
+  [window layoutIfNeeded];
+  XCTAssertEqualWithAccuracy(wrapper.safeAreaInsets.bottom, bottom + 50.0, 0.5);
+  XCTAssertGreaterThanOrEqual([self exposesNow], 1U);
+  XCTAssertTrue([self comesToRest]);
+  XCTAssertEqual(state.configure.width, width);
+  XCTAssertEqual(state.configure.height, height);
+
+  // A wrapper that outlives its view
+  puglFreeView(view);
+  view = NULL;
+  [wrapper safeAreaInsetsDidChange];
+
+  [host removeFromSuperview];
+  window.hidden = YES;
+  [controller release];
+  [window release];
+}
+
 @end
