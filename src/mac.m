@@ -98,8 +98,12 @@ utiForMimeType(const NSString* const mimeType)
   CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(
     kUTTagClassMIMEType, (__bridge CFStringRef)mimeType, NULL);
 
-  return (uti && UTTypeIsDynamic(uti)) ? (NSString*)CFBridgingRelease(uti)
-                                       : NULL;
+  if (uti && !UTTypeIsDynamic(uti)) {
+    CFRelease(uti);
+    uti = NULL;
+  }
+
+  return (NSString*)CFBridgingRelease(uti);
 }
 
 static NSRect
@@ -2494,6 +2498,7 @@ puglFreeViewInternals(PuglView* view)
         [view->impl->window release];
       }
 
+      [view->impl->registeredDropTypes release];
       free(view->impl);
     }
   }
@@ -2925,6 +2930,8 @@ puglRegisterDropType(PuglView* const view, const char* const type)
   if (wrapper) {
     [wrapper registerForDraggedTypes:view->impl->registeredDropTypes];
   }
+
+  CFRelease(mimeType);
 
   return PUGL_SUCCESS;
 }
