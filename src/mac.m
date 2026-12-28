@@ -98,8 +98,12 @@ utiForMimeType(const NSString* const mimeType)
   CFStringRef uti = UTTypeCreatePreferredIdentifierForTag(
     kUTTagClassMIMEType, (__bridge CFStringRef)mimeType, NULL);
 
-  return (uti && UTTypeIsDynamic(uti)) ? (NSString*)CFBridgingRelease(uti)
-                                       : NULL;
+  if (uti && !UTTypeIsDynamic(uti)) {
+    CFRelease(uti);
+    uti = NULL;
+  }
+
+  return (NSString*)CFBridgingRelease(uti);
 }
 
 static NSRect

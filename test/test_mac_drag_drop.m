@@ -138,13 +138,19 @@ registerAndFree(PuglWorld* const world, const char* const type)
   NSAutoreleasePool* const pool = [NSAutoreleasePool new];
   PuglView* const          view = puglNewView(world);
   assert(view);
-  assert(!puglRegisterDropType(view, "text/uri-list"));
+  // Many entries make a list that is left for each view easy to see
+  for (unsigned i = 0U; i < 500U; ++i) {
+    assert(!puglRegisterDropType(view, "text/uri-list"));
+  }
+
   assert(!puglRegisterDropType(view, type));
   puglFreeView(view);
   [pool drain];
 }
 
-// A view releases its drop types, and the name of each one that was converted
+// A view releases its drop types, and the name of each one that was converted.
+// Called before there is a window, so that AppKit does not allocate meanwhile.
+// An allocator that has no statistics, as with a sanitizer, shows nothing.
 static void
 testDropTypesAreReleased(PuglWorld* const world)
 {
@@ -176,6 +182,8 @@ main(void)
   PuglView* const  view  = puglNewView(world);
   assert(world);
   assert(view);
+
+  testDropTypesAreReleased(world);
 
   TestState state = {0U, 0U, true, 0.0, 0.0, NULL, 0U};
 
@@ -264,7 +272,6 @@ main(void)
   [info release];
   free(state.payload);
   puglFreeView(view);
-  testDropTypesAreReleased(world);
   puglFreeWorld(world);
   [pool drain];
   return 0;
