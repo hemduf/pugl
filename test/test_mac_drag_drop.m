@@ -11,6 +11,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include <assert.h>
+#include <malloc/malloc.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -123,6 +124,49 @@ onEvent(PuglView* const view, const PuglEvent* const event)
   return PUGL_SUCCESS;
 }
 
+static size_t
+memoryInUse(void)
+{
+  malloc_statistics_t statistics = {0U, 0U, 0U, 0U};
+  malloc_zone_statistics(NULL, &statistics);
+  return statistics.size_in_use;
+}
+
+static void
+registerAndFree(PuglWorld* const world, const char* const type)
+{
+  NSAutoreleasePool* const pool = [NSAutoreleasePool new];
+  PuglView* const          view = puglNewView(world);
+  assert(view);
+  assert(!puglRegisterDropType(view, "text/uri-list"));
+  assert(!puglRegisterDropType(view, type));
+  puglFreeView(view);
+  [pool drain];
+}
+
+// A view releases its drop types, and the name of each one that was converted
+static void
+testDropTypesAreReleased(PuglWorld* const world)
+{
+  enum { nameSize = 4096, numViews = 200 };
+
+  // A long name makes one that is left for each view easy to see
+  char type[nameSize + 1U];
+  memset(type, 'a', nameSize);
+  memcpy(type, "application/x-", 14U);
+  type[nameSize] = '\0';
+
+  registerAndFree(world, type);
+
+  const size_t before = memoryInUse();
+  for (unsigned i = 0U; i < numViews; ++i) {
+    registerAndFree(world, type);
+  }
+
+  const size_t after = memoryInUse();
+  assert(after < before + ((size_t)nameSize * numViews / 4U));
+}
+
 int
 main(void)
 {
@@ -220,6 +264,7 @@ main(void)
   [info release];
   free(state.payload);
   puglFreeView(view);
+  testDropTypesAreReleased(world);
   puglFreeWorld(world);
   [pool drain];
   return 0;

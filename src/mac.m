@@ -2494,6 +2494,7 @@ puglFreeViewInternals(PuglView* view)
         [view->impl->window release];
       }
 
+      [view->impl->registeredDropTypes release];
       free(view->impl);
     }
   }
@@ -2925,6 +2926,8 @@ puglRegisterDropType(PuglView* const view, const char* const type)
   if (wrapper) {
     [wrapper registerForDraggedTypes:view->impl->registeredDropTypes];
   }
+
+  CFRelease(mimeType);
 
   return PUGL_SUCCESS;
 }
